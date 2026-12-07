@@ -833,10 +833,13 @@ def draw_flight_hud(width, height, aircraft, camera_mode=1, scene_mode=1, sim_ti
     Renderiza o Head-Up Display (HUD) integrado em todas as câmeras (1, 2 e 3),
     consolidando toda a telemetria da aeronave na tela com estética militar limpa.
     """
+    if width <= 0 or height <= 0:
+        return
+
     glMatrixMode(GL_PROJECTION)
     glPushMatrix()
     glLoadIdentity()
-    gluOrtho2D(0, width, 0, height)
+    glOrtho(0.0, float(width), 0.0, float(height), -1.0, 1.0)
 
     glMatrixMode(GL_MODELVIEW)
     glPushMatrix()
@@ -869,10 +872,13 @@ def draw_crash_overlay(width, height, crash_reason="IMPACTO DETECTADO!"):
     Desenha o alerta visual vermelho semitransparente e o banner vetorial de Game Over
     quando ocorre colisão, exibindo o motivo exato na tela.
     """
+    if width <= 0 or height <= 0:
+        return
+
     glMatrixMode(GL_PROJECTION)
     glPushMatrix()
     glLoadIdentity()
-    gluOrtho2D(0, width, 0, height)
+    glOrtho(0.0, float(width), 0.0, float(height), -1.0, 1.0)
 
     glMatrixMode(GL_MODELVIEW)
     glPushMatrix()

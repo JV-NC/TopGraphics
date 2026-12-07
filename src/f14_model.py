@@ -18,7 +18,12 @@ import math
 import numpy as np
 from OpenGL.GL import *
 
-from math_utils import compute_normal, normalize
+from math_utils import (
+    compute_normal,
+    normalize,
+    sample_cubic_bezier,
+    evaluate_bicubic_bezier_surface,
+)
 from renderer_utils import (
     draw_box, draw_quad_with_normal, draw_tri_with_normal, upload_texture_rgb
 )
@@ -610,51 +615,61 @@ def draw_cockpit_and_canopy():
 
         glPopMatrix()
 
-    canopy_sections = [
-        (-4.35, 0.10, 0.04, 0.24, 0.26),
-        (-3.65, 0.34, 0.20, 0.32, 0.62),
-        (-2.85, 0.40, 0.24, 0.34, 0.78),
-        (-1.85, 0.38, 0.23, 0.34, 0.75),
-        (-0.95, 0.30, 0.16, 0.34, 0.56),
-        (-0.15, 0.16, 0.08, 0.32, 0.36),
-    ]
+    # Canopy em bolha modelado como Superfície de Bézier Bicúbica (4x4 pontos de controle)
+    # Eixo u (0..1): frente (-4.35) -> ré (-0.15); Eixo v (0..1): borda bombordo (-X) -> topo -> estibordo (+X)
+    canopy_ctrl_grid = np.array([
+        # u = 0 (Bico do para-brisa, z = -4.35)
+        [[-0.12, 0.24, -4.35], [-0.06, 0.30, -4.35], [ 0.06, 0.30, -4.35], [ 0.12, 0.24, -4.35]],
+        # u = 1/3 (Cúpula frontal sobre o piloto, z = -3.15)
+        [[-0.43, 0.33, -3.15], [-0.30, 0.94, -3.15], [ 0.30, 0.94, -3.15], [ 0.43, 0.33, -3.15]],
+        # u = 2/3 (Cúpula traseira sobre o RIO, z = -1.65)
+        [[-0.41, 0.34, -1.65], [-0.28, 0.90, -1.65], [ 0.28, 0.90, -1.65], [ 0.41, 0.34, -1.65]],
+        # u = 1 (Carenagem traseira do canopy, z = -0.15)
+        [[-0.16, 0.32, -0.15], [-0.08, 0.38, -0.15], [ 0.08, 0.38, -0.15], [ 0.16, 0.32, -0.15]],
+    ], dtype=np.float32)
+
+    u_steps, v_steps = 14, 10
+    verts, normals = evaluate_bicubic_bezier_surface(canopy_ctrl_grid, u_steps=u_steps, v_steps=v_steps)
 
     glEnable(GL_BLEND)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, [0.85, 0.92, 1.00, 1.0])
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 92.0)
     glColor4f(0.22, 0.48, 0.72, 0.58)
 
-    for i in range(len(canopy_sections) - 1):
-        z1, wb1, wt1, yb1, yt1 = canopy_sections[i]
-        z2, wb2, wt2, yb2, yt2 = canopy_sections[i + 1]
-        ym1 = yb1 + (yt1 - yb1) * 0.68
-        ym2 = yb2 + (yt2 - yb2) * 0.68
-        wm1 = wb1 * 0.88
-        wm2 = wb2 * 0.88
-
-        glBegin(GL_QUADS)
-        draw_quad_with_normal([-wt1, yt1, z1], [-wt2, yt2, z2], [wt2, yt2, z2], [wt1, yt1, z1])
-        draw_quad_with_normal([wt1, yt1, z1], [wt2, yt2, z2], [wm2, ym2, z2], [wm1, ym1, z1])
-        draw_quad_with_normal([-wm1, ym1, z1], [-wm2, ym2, z2], [-wt2, yt2, z2], [-wt1, yt1, z1])
-        draw_quad_with_normal([wm1, ym1, z1], [wm2, ym2, z2], [wb2, yb2, z2], [wb1, yb1, z1])
-        draw_quad_with_normal([-wb1, yb1, z1], [-wb2, yb2, z2], [-wm2, ym2, z2], [-wm1, ym1, z1])
-        glEnd()
+    glBegin(GL_QUADS)
+    for iu in range(u_steps):
+        for iv in range(v_steps):
+            glNormal3fv(normals[iu, iv]);         glVertex3fv(verts[iu, iv])
+            glNormal3fv(normals[iu + 1, iv]);     glVertex3fv(verts[iu + 1, iv])
+            glNormal3fv(normals[iu + 1, iv + 1]); glVertex3fv(verts[iu + 1, iv + 1])
+            glNormal3fv(normals[iu, iv + 1]);     glVertex3fv(verts[iu, iv + 1])
+    glEnd()
 
     glDisable(GL_BLEND)
 
+    # Arcos metálicos estruturais do canopy amostrados por Curvas de Bézier Cúbicas
     glColor3f(0.32, 0.35, 0.39)
-    for z1, wb1, wt1, yb1, yt1 in canopy_sections[1:4]:
-        ym1 = yb1 + (yt1 - yb1) * 0.68
-        wm1 = wb1 * 0.88
-        glPushMatrix()
-        glTranslatef(0.0, yt1 + 0.008, z1)
-        draw_box(wt1 * 2.02, 0.025, 0.05)
-        glPopMatrix()
-        for side in (-1.0, 1.0):
-            glPushMatrix()
-            glTranslatef(side * wm1, (yb1 + yt1) * 0.5, z1)
-            glRotatef(-side * 22.0, 0.0, 0.0, 1.0)
-            draw_box(0.025, yt1 - yb1, 0.05)
-            glPopMatrix()
+    frame_arches = [
+        # Arco dianteiro do para-brisa (z = -3.45)
+        ([-0.35, 0.31, -3.45], [-0.24, 0.78, -3.45], [ 0.24, 0.78, -3.45], [ 0.35, 0.31, -3.45]),
+        # Arco central entre piloto e RIO (z = -2.35)
+        ([-0.41, 0.34, -2.35], [-0.28, 0.92, -2.35], [ 0.28, 0.92, -2.35], [ 0.41, 0.34, -2.35]),
+        # Arco traseiro do canopy (z = -1.15)
+        ([-0.33, 0.33, -1.15], [-0.22, 0.73, -1.15], [ 0.22, 0.73, -1.15], [ 0.33, 0.33, -1.15]),
+    ]
+    half_w_z = 0.024
+    for p0, p1, p2, p3 in frame_arches:
+        arch_pts = sample_cubic_bezier(p0, p1, p2, p3, steps=12, include_endpoint=True)
+        glBegin(GL_QUAD_STRIP)
+        for pt in arch_pts:
+            # Leve deslocamento externo (+0.008m) para evitar Z-fighting com o vidro
+            px, py, pz = float(pt[0]), float(pt[1]) + 0.008, float(pt[2])
+            n_out = normalize(np.array([px, max(0.15, py - 0.30), 0.0], dtype=np.float32))
+            glNormal3fv(n_out)
+            glVertex3f(px, py, pz - half_w_z)
+            glVertex3f(px, py, pz + half_w_z)
+        glEnd()
 
     glPopAttrib()
 
@@ -1670,3 +1685,347 @@ def draw_f14_complete(
 
     glPopAttrib()
     glPopMatrix()
+
+
+# ==============================================================================
+# COORDENADAS DAS PONTAS DAS ASAS (PARA CURVAS DE BÉZIER DOS RASTROS DE VAPOR)
+# ==============================================================================
+
+def get_f14_wingtip_world_positions(aircraft):
+    """
+    Calcula as posições 3D exatas no mundo das pontas das asas esquerda (bombordo)
+    e direita (estibordo) do F-14, acompanhando o ângulo de enflecamento atual
+    (20° a 68°) e a base ortonormal (R, U, -F, P) da aeronave.
+    """
+    sweep_rad = math.radians(float(aircraft.wing_sweep_angle))
+    cs = math.cos(sweep_rad)
+    sn = math.sin(sweep_rad)
+
+    # Coordenadas locais do bordo de fuga da ponta da asa no referencial do pivô
+    tip_span = 4.22
+    tip_z_local = 1.32
+
+    tips = []
+    for side in (-1.0, 1.0):
+        # Rotação glRotatef(-side * sweep_angle, 0, 1, 0) sobre (side * tip_span, 0, tip_z_local)
+        ang = -side * sweep_rad
+        ca = math.cos(ang)
+        sa = math.sin(ang)
+        sx = side * tip_span
+        sz = tip_z_local
+
+        rx = sx * ca + sz * sa
+        rz = -sx * sa + sz * ca
+
+        lx = side * 1.65 + rx
+        ly = 0.06
+        lz = 0.15 + rz
+
+        world_pt = (
+            aircraft.pos
+            + aircraft.right * lx
+            + aircraft.up * ly
+            - aircraft.forward * lz
+        ).astype(np.float32)
+        tips.append(world_pt)
+
+    return tips[0], tips[1]
+
+
+# ==============================================================================
+# SILHUETA PURA DE SOMBRA PLANAR DO F-14 (SEM COR/TEXTURA INTERNA)
+# ==============================================================================
+
+def _draw_shadow_quad(p1, p2, p3, p4):
+    glVertex3fv(p1)
+    glVertex3fv(p2)
+    glVertex3fv(p3)
+    glVertex3fv(p4)
+
+
+def _draw_shadow_box(dx, dy, dz):
+    hx, hy, hz = dx * 0.5, dy * 0.5, dz * 0.5
+    glBegin(GL_QUADS)
+    _draw_shadow_quad([-hx,  hy, -hz], [-hx,  hy,  hz], [ hx,  hy,  hz], [ hx,  hy, -hz])
+    _draw_shadow_quad([-hx, -hy,  hz], [-hx, -hy, -hz], [ hx, -hy, -hz], [ hx, -hy,  hz])
+    _draw_shadow_quad([ hx, -hy, -hz], [-hx, -hy, -hz], [-hx,  hy, -hz], [ hx,  hy, -hz])
+    _draw_shadow_quad([-hx, -hy,  hz], [ hx, -hy,  hz], [ hx,  hy,  hz], [-hx,  hy,  hz])
+    _draw_shadow_quad([ hx, -hy,  hz], [ hx, -hy, -hz], [ hx,  hy, -hz], [ hx,  hy,  hz])
+    _draw_shadow_quad([-hx, -hy, -hz], [-hx, -hy,  hz], [-hx,  hy,  hz], [-hx,  hy, -hz])
+    glEnd()
+
+
+def draw_f14_shadow_silhouette(aircraft):
+    """
+    Desenha a silhueta geométrica hierárquica exata do F-14 Tomcat (sem chamadas
+    de glColor, textura, iluminação ou chamas) para ser projetada pela Matriz de
+    Sombra Planar 4x4 (build_planar_shadow_matrix).
+    Acompanha em tempo real: enflecamento das asas, flaps, wing spoilers,
+    tailerons diferenciais, lemes duplos, split air brakes e trem de pouso.
+    """
+    sweep = float(aircraft.wing_sweep_angle)
+    flaps_dep = float(getattr(aircraft, "flaps_deploy", 0.0))
+    sp_r = float(getattr(aircraft, "spoiler_right_deg", 0.0))
+    sp_l = float(getattr(aircraft, "spoiler_left_deg", 0.0))
+    airbrake_dep = float(getattr(aircraft, "airbrake_deploy", 0.0))
+    tail_pitch = float(getattr(aircraft, "taileron_pitch", aircraft.elevator_pitch))
+    tail_roll = float(getattr(aircraft, "taileron_roll", aircraft.elevator_roll))
+    rudder_yaw = float(getattr(aircraft, "rudder_yaw", 0.0))
+    gear_dep = float(getattr(aircraft, "gear_deploy", 0.0))
+
+    glPushMatrix()
+    glMultMatrixf(aircraft.get_model_matrix())
+
+    # 1. Fuselagem principal, radome, naceles e Beaver Tail
+    glBegin(GL_TRIANGLES)
+    # Cone do nariz (-7.0 -> -4.45)
+    glVertex3f(0.0, 0.0, -7.05); glVertex3f(-0.42, 0.05, -4.45); glVertex3f( 0.42, 0.05, -4.45)
+    glVertex3f(0.0, 0.0, -7.05); glVertex3f( 0.00, 0.28, -4.45); glVertex3f( 0.00, -0.30, -4.45)
+    glEnd()
+
+    glPushMatrix(); glTranslatef(0.0, 0.05, -2.35); _draw_shadow_box(1.18, 0.68, 4.30); glPopMatrix()
+    glPushMatrix(); glTranslatef(0.0, 0.02,  1.85); _draw_shadow_box(2.42, 0.72, 4.90); glPopMatrix()
+    glPushMatrix(); glTranslatef(0.0, 0.06,  5.15); _draw_shadow_box(0.46, 0.14, 1.15); glPopMatrix()
+    # Canopy (projeção lateral/oblíqua)
+    glPushMatrix(); glTranslatef(0.0, 0.56, -2.35); _draw_shadow_box(0.68, 0.48, 3.20); glPopMatrix()
+
+    # Luvas fixas das asas (Wing Gloves)
+    glBegin(GL_QUADS)
+    for side in (-1.0, 1.0):
+        _draw_shadow_quad(
+            [side * 0.72, 0.08, -2.45],
+            [side * 1.45, 0.08, -0.85],
+            [side * 2.18, 0.06,  0.28],
+            [side * 1.15, 0.08,  2.15],
+        )
+    glEnd()
+
+    # 2. Asas de geometria variável + Flaps + Wing Spoilers
+    for side, sp_deg in ((-1.0, sp_l), (1.0, sp_r)):
+        glPushMatrix()
+        glTranslatef(side * 1.65, 0.06, 0.15)
+        glRotatef(-side * sweep, 0.0, 1.0, 0.0)
+        span = 4.20 * side
+        glBegin(GL_QUADS)
+        _draw_shadow_quad([0.0, 0.04, -0.68], [span, 0.02, 0.32], [span, 0.01, 1.38], [0.0, 0.02, 0.88])
+        glEnd()
+
+        # Flaps estendidos (alonga a silhueta traseira da asa quando acionados)
+        if flaps_dep > 0.04:
+            glPushMatrix()
+            glTranslatef(side * 1.65, -0.14 * flaps_dep, 0.92 + 0.16 * flaps_dep)
+            glRotatef(flaps_dep * 35.0, 1.0, 0.0, 0.0)
+            _draw_shadow_box(2.55, 0.04, 0.36)
+            glPopMatrix()
+
+        # Wing Spoilers erguidos
+        if sp_deg > 2.0:
+            glPushMatrix()
+            glTranslatef(side * 1.85, 0.18 * (sp_deg / 55.0), 0.55)
+            glRotatef(-sp_deg, 1.0, 0.0, 0.0)
+            _draw_shadow_box(2.10, 0.04, 0.32)
+            glPopMatrix()
+
+        glPopMatrix()
+
+    # 3. Derivas verticais duplas + Lemes articulados
+    for side in (-1.0, 1.0):
+        glPushMatrix()
+        glTranslatef(side * 0.94, 0.22, 3.55)
+        glRotatef(-side * 7.5, 0.0, 0.0, 1.0)
+        glBegin(GL_QUADS)
+        _draw_shadow_quad([0.0, 0.0, -0.80], [0.0, 0.0, 0.88], [0.0, 1.65, 1.25], [0.0, 1.65, 0.25])
+        glEnd()
+        # Leme articulado
+        glTranslatef(0.0, 0.0, 0.96)
+        glRotatef(-rudder_yaw, 0.0, 1.0, 0.0)
+        glBegin(GL_QUADS)
+        _draw_shadow_quad([0.0, 0.05, 0.0], [0.0, 0.05, 0.36], [0.0, 1.48, 0.46], [0.0, 1.48, 0.16])
+        glEnd()
+        glPopMatrix()
+
+    # 4. Tailerons diferenciais
+    for side in (-1.0, 1.0):
+        glPushMatrix()
+        glTranslatef(side * 1.15, -0.06, 4.35)
+        glRotatef(-(tail_pitch + side * tail_roll), 1.0, 0.0, 0.0)
+        glRotatef(-side * 3.0, 0.0, 0.0, 1.0)
+        span = side * 1.75
+        glBegin(GL_QUADS)
+        _draw_shadow_quad([0.0, 0.02, -0.60], [0.0, 0.02, 0.78], [span, 0.01, 1.25], [span, 0.01, 0.38])
+        glEnd()
+        glPopMatrix()
+
+    # 5. Split Dorsal & Ventral Air Brakes
+    if airbrake_dep > 0.04:
+        # Dorsal
+        glPushMatrix()
+        glTranslatef(0.0, 0.13, 4.70)
+        glRotatef(-airbrake_dep * 58.0, 1.0, 0.0, 0.0)
+        glTranslatef(0.0, 0.02, 0.46)
+        _draw_shadow_box(0.40, 0.04, 0.92)
+        glPopMatrix()
+        # Ventrais
+        for side in (-1.0, 1.0):
+            glPushMatrix()
+            glTranslatef(side * 0.11, -0.01, 4.74)
+            glRotatef(airbrake_dep * 54.0, 1.0, 0.0, 0.0)
+            glTranslatef(0.0, -0.02, 0.43)
+            _draw_shadow_box(0.18, 0.04, 0.86)
+            glPopMatrix()
+
+    # 6. Trem de pouso retrátil (pernas e rodas quando baixado)
+    if gear_dep > 0.08:
+        drop = gear_dep
+        # Trem dianteiro
+        glPushMatrix()
+        glTranslatef(0.0, -0.35 - 0.55 * drop, -3.55)
+        _draw_shadow_box(0.16, 1.05 * drop, 0.24)
+        glPopMatrix()
+        # Trem principal (esquerdo e direito)
+        for side in (-1.0, 1.0):
+            glPushMatrix()
+            glTranslatef(side * 1.45, -0.32 - 0.58 * drop, 0.95)
+            _draw_shadow_box(0.24, 1.10 * drop, 0.42)
+            glPopMatrix()
+
+    glPopMatrix()
+
+
+# ==============================================================================
+# MALHA SUBDIVIDIDA DE SOMBRA DO F-14 (PARA PROJEÇÃO EM SUPERFÍCIES CURVAS)
+# ==============================================================================
+
+def _append_subdivided_quad(verts_list, quads_list, p00, p10, p11, p01, nx, ny):
+    """
+    Subdivide um quadrilátero 3D (p00, p10, p11, p01) em uma grade (nx x ny) de
+    quads menores para que a sombra se molde suavemente às ondas e ao relevo.
+    """
+    base_idx = len(verts_list)
+    p00 = np.asarray(p00, dtype=np.float32)
+    p10 = np.asarray(p10, dtype=np.float32)
+    p11 = np.asarray(p11, dtype=np.float32)
+    p01 = np.asarray(p01, dtype=np.float32)
+
+    for j in range(ny + 1):
+        v = j / float(ny)
+        pa = p00 * (1.0 - v) + p01 * v
+        pb = p10 * (1.0 - v) + p11 * v
+        for i in range(nx + 1):
+            u = i / float(nx)
+            verts_list.append(pa * (1.0 - u) + pb * u)
+
+    stride = nx + 1
+    for j in range(ny):
+        row0 = base_idx + j * stride
+        row1 = base_idx + (j + 1) * stride
+        for i in range(nx):
+            quads_list.append((row0 + i, row0 + i + 1, row1 + i + 1, row1 + i))
+
+
+def get_f14_shadow_quad_mesh(aircraft):
+    """
+    Constrói uma malha leve e subdividida da silhueta articulada do F-14 Tomcat
+    em coordenadas de mundo (verts: (N, 3) float32, quads: (Q, 4) int32),
+    acompanhando enflecamento das asas (20°..68°), flaps, tailerons e derivas duplas.
+    Usada para projeção de sombra sobre superfícies não-planas (oceano e cânion).
+    """
+    verts = []
+    quads = []
+
+    sweep_rad = math.radians(float(aircraft.wing_sweep_angle))
+    flaps_dep = float(getattr(aircraft, "flaps_deploy", 0.0))
+    tail_pitch = float(getattr(aircraft, "taileron_pitch", aircraft.elevator_pitch))
+    tail_roll = float(getattr(aircraft, "taileron_roll", aircraft.elevator_roll))
+
+    # 1. Nariz / Radome (subdividido em 3x2)
+    _append_subdivided_quad(
+        verts, quads,
+        [-0.08, 0.02, -7.00], [ 0.08, 0.02, -7.00],
+        [ 0.56, 0.04, -4.25], [-0.56, 0.04, -4.25],
+        nx=2, ny=3
+    )
+
+    # 2. Fuselagem dianteira e central / naceles (subdividida em 2x6)
+    _append_subdivided_quad(
+        verts, quads,
+        [-0.62, 0.06, -4.25], [ 0.62, 0.06, -4.25],
+        [ 1.24, 0.04,  4.85], [-1.24, 0.04,  4.85],
+        nx=2, ny=6
+    )
+
+    # 3. Beaver tail
+    _append_subdivided_quad(
+        verts, quads,
+        [-0.36, 0.06,  4.75], [ 0.36, 0.06,  4.75],
+        [ 0.24, 0.06,  5.75], [-0.24, 0.06,  5.75],
+        nx=1, ny=2
+    )
+
+    # 4. Luvas fixas das asas (Wing Gloves)
+    for side in (-1.0, 1.0):
+        _append_subdivided_quad(
+            verts, quads,
+            [side * 0.68, 0.10, -2.40], [side * 2.15, 0.08,  0.28],
+            [side * 1.15, 0.10,  2.15], [side * 0.68, 0.10,  2.15],
+            nx=2, ny=3
+        )
+
+    # 5. Asas de geometria variável (rotacionadas pelo enflecamento real)
+    for side in (-1.0, 1.0):
+        ang = -side * sweep_rad
+        ca = math.cos(ang)
+        sa = math.sin(ang)
+        piv_x, piv_y, piv_z = side * 1.65, 0.06, 0.15
+
+        def _wing_pt(lx, ly, lz):
+            rx = lx * ca + lz * sa
+            rz = -lx * sa + lz * ca
+            return [piv_x + rx, piv_y + ly, piv_z + rz]
+
+        span = 4.20 * side
+        flap_ext = 0.26 * flaps_dep
+        p_r_le = _wing_pt(0.0,  0.02, -0.68)
+        p_t_le = _wing_pt(span, 0.01,  0.32)
+        p_t_te = _wing_pt(span, 0.00,  1.38 + flap_ext)
+        p_r_te = _wing_pt(0.0,  0.01,  0.88 + flap_ext)
+        _append_subdivided_quad(verts, quads, p_r_le, p_t_le, p_t_te, p_r_te, nx=5, ny=2)
+
+    # 6. Tailerons diferenciais (inclinados por pitch + roll)
+    for side in (-1.0, 1.0):
+        defl_rad = math.radians(-(tail_pitch + side * tail_roll))
+        cd = math.cos(defl_rad)
+        sd = math.sin(defl_rad)
+        tx, ty, tz = side * 1.15, -0.06, 4.35
+        span_t = side * 1.75
+
+        def _tail_pt(lx, ly, lz):
+            ry = ly * cd - lz * sd
+            rz = ly * sd + lz * cd
+            return [tx + lx, ty + ry, tz + rz]
+
+        _append_subdivided_quad(
+            verts, quads,
+            _tail_pt(0.0, 0.01, -0.60), _tail_pt(span_t, 0.01, 0.38),
+            _tail_pt(span_t, 0.01, 1.25), _tail_pt(0.0, 0.01, 0.78),
+            nx=2, ny=2
+        )
+
+    # 7. Derivas verticais duplas (projetam silhueta real quando o Sol está baixo/lateral!)
+    for side in (-1.0, 1.0):
+        bx = side * 0.94
+        tilt = -side * 0.22
+        _append_subdivided_quad(
+            verts, quads,
+            [bx, 0.22, 2.75], [bx, 0.22, 4.65],
+            [bx + tilt, 1.85, 4.95], [bx + tilt, 1.85, 3.80],
+            nx=2, ny=2
+        )
+
+    local_v = np.asarray(verts, dtype=np.float32)
+    quad_idx = np.asarray(quads, dtype=np.int32)
+
+    # Transforma para coordenadas de mundo usando a matriz 4x4 do F-14 (row-vector * M_gl)
+    m_gl = aircraft.get_model_matrix()
+    world_v = local_v @ m_gl[:3, :3] + m_gl[3, :3]
+    return world_v.astype(np.float32), quad_idx

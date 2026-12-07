@@ -51,35 +51,36 @@ SCENE1_HALF_PERIOD = 2400.0
 # ==============================================================================
 
 def _create_procedural_ocean_texture():
-    """Fallback procedural 256x256 100% periódico (seamless, sem linhas de grade)."""
-    size = 256
-    ys = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False, dtype=np.float32)[:, None]
-    xs = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False, dtype=np.float32)[None, :]
-    wave = (
-        11.0 * np.sin(5.0 * xs + 2.0 * ys)
-        + 9.0 * np.cos(3.0 * xs - 6.0 * ys)
-        + 6.0 * np.sin(11.0 * xs + 8.0 * ys)
-        + 4.0 * np.cos(17.0 * xs - 13.0 * ys)
-    )
-    r = np.clip(32.0 + wave * 0.65, 14.0, 76.0)
-    g = np.clip(92.0 + wave * 1.05, 58.0, 148.0)
-    b = np.clip(162.0 + wave * 1.30, 118.0, 220.0)
-    img = np.stack([r, g, b], axis=-1).astype(np.uint8)
-    return upload_texture_rgb(img, mirrored_repeat=False, use_mipmaps=True)
+    """Fallback procedural 128x128 caso 'assets/ocean_water.png' não seja encontrado."""
+    size = 128
+    img = np.zeros((size, size, 3), dtype=np.uint8)
+    for y in range(size):
+        for x in range(size):
+            wave = (
+                math.sin(x * 0.25) * 12
+                + math.cos(y * 0.25) * 12
+                + math.sin((x + y) * 0.15) * 8
+            )
+            r = np.clip(16 + wave * 0.5, 8, 52)
+            g = np.clip(62 + wave * 0.9, 38, 108)
+            b = np.clip(128 + wave * 1.4, 88, 185)
+            if x % 32 == 0 or y % 32 == 0:
+                r, g, b = min(255, r + 18), min(255, g + 26), min(255, b + 32)
+            img[y, x] = [int(r), int(g), int(b)]
+
+    return upload_texture_rgb(img)
 
 
 def create_ocean_texture():
     """
-    Carrega 'assets/texture/ocean_water.png' convertendo-o em tile 100% seamless
-    com iluminação equalizada e repetição contínua (GL_REPEAT), eliminando listras
-    de borda e padrões de losango em grandes altitudes.
+    Carrega a textura 'assets/ocean_water.png' (convertendo automaticamente a faixa
+    de ondas monocromática para azul-oceânico naval com mipmaps e repetição espelhada).
     """
     return load_texture_from_assets(
         "ocean_water.png",
         fallback_fn=_create_procedural_ocean_texture,
         mode="ocean",
         target_size=512,
-        mirrored_repeat=False,
     )
 
 
@@ -167,7 +168,6 @@ class OceanPhysicsSystem:
 
     GRID_N = 96                 # 96x96 = 9.216 partículas de superfície acopladas
     GRID_STEP = 18.0            # Espaçamento de 18m -> cobre 1710m x 1710m em alta resolução
-    OCEAN_UV_SCALE = 1.0 / 96.0 # 1 tile = 96m (50 ciclos exatos no Roundabout de 4800m; 3x menos repetição)
     MAX_PARTICLES = 1800        # Partículas hidrodinâmicas livres (spray, espuma e splash)
 
     def __init__(self):
@@ -556,34 +556,19 @@ class OceanPhysicsSystem:
         self.normals[:, :, 1] = inv_len
         self.normals[:, :, 2] = -dydz * inv_len
 
-        # Coordenadas UV dinâmicas com escala ampla (96m/tile) + distorção orgânica suave
-        # (quebra qualquer alinhamento retilíneo visto de grande altitude e zera na borda via edge_fade)
-        uv_scale = self.OCEAN_UV_SCALE
-        warp_u = (
-            0.16 * np.sin(wz * 0.0082 + wx * 0.0041 + sim_time * 0.14)
-            + 0.09 * np.cos(wx * 0.0125 - wz * 0.0095 - sim_time * 0.11)
-        ) * self.edge_fade
-        warp_v = (
-            0.16 * np.cos(wx * 0.0078 - wz * 0.0052 + sim_time * 0.12)
-            + 0.09 * np.sin(wz * 0.0118 + wx * 0.0086 - sim_time * 0.10)
-        ) * self.edge_fade
+        # Coordenadas UV dinâmicas com leve deriva de corrente marítima
+        uv_scale = 1.0 / 32.0
+        self.uvs[:, :, 0] = (wx + disp_x * 0.5) * uv_scale + sim_time * 0.012
+        self.uvs[:, :, 1] = (wz + disp_z * 0.5) * uv_scale + sim_time * 0.008
 
-        self.uvs[:, :, 0] = (wx + disp_x * 0.65) * uv_scale + warp_u + sim_time * 0.006
-        self.uvs[:, :, 1] = (wz + disp_z * 0.65) * uv_scale + warp_v + sim_time * 0.004
-
-        # Coloração física da água: azul profundo nos cavados, turquesa nas cristas,
-        # variação pelágica de grande escala (~350m) e espuma branca nas quebras
+        # Coloração física da água: azul profundo nos cavados, turquesa nas cristas e espuma branca
         height_norm = np.clip((total_y + 1.65) / 3.30, 0.0, 1.0)
         steepness = np.clip((total_y - 0.92) * 0.85, 0.0, 1.0)
         foam_factor = np.clip(steepness ** 1.6 + self.wake_foam * 0.92, 0.0, 1.0)
-        macro_swell = (
-            0.035 * np.sin(wx * 0.009 + wz * 0.006 - sim_time * 0.18)
-            + 0.025 * np.cos(wx * 0.005 - wz * 0.011 + sim_time * 0.12)
-        ) * self.edge_fade
 
-        r_col = np.clip((0.10 + 0.24 * height_norm + macro_swell * 0.6) * (1.0 - foam_factor) + 0.94 * foam_factor, 0.0, 1.0)
-        g_col = np.clip((0.36 + 0.38 * height_norm + macro_swell * 1.0) * (1.0 - foam_factor) + 0.97 * foam_factor, 0.0, 1.0)
-        b_col = np.clip((0.64 + 0.30 * height_norm + macro_swell * 0.7) * (1.0 - foam_factor) + 1.00 * foam_factor, 0.0, 1.0)
+        r_col = (0.10 + 0.24 * height_norm) * (1.0 - foam_factor) + 0.94 * foam_factor
+        g_col = (0.36 + 0.38 * height_norm) * (1.0 - foam_factor) + 0.97 * foam_factor
+        b_col = (0.64 + 0.30 * height_norm) * (1.0 - foam_factor) + 1.00 * foam_factor
 
         self.colors[:, :, 0] = r_col
         self.colors[:, :, 1] = g_col
@@ -651,34 +636,21 @@ class OceanPhysicsSystem:
                         fp2 = -fx * 0.026 + fz * 0.048 - sim_time * 1.35
                         self.p_pos[floating, 1] = 0.92 * np.cos(fp1) + 0.68 * np.cos(fp2) + 0.14
 
-    def _draw_horizon_ocean_skirt(self, player_pos, ocean_tex_id, sun_state=None):
+    def _draw_horizon_ocean_skirt(self, player_pos, ocean_tex_id):
         """
-        Desenha a saia oceânica externa (de +-855m até +-3450m) com a mesma escala UV
-        ampla (96m/tile) e transição atmosférica suave até o horizonte, eliminando
-        qualquer listra ou padrão repetitivo visível a grandes altitudes.
+        Desenha a saia oceânica externa (da borda da malha física em +-855m até +-3500m)
+        onde `edge_fade == 0`, garantindo continuidade perfeita até o Sky Dome sem costuras.
         """
         cx = self.snap_ix * self.GRID_STEP
         cz = self.snap_iz * self.GRID_STEP
         inner = 0.5 * (self.GRID_N - 1) * self.GRID_STEP
         outer = 3450.0
-        uv_s = self.OCEAN_UV_SCALE
-        du = self.sim_time * 0.006
-        dv = self.sim_time * 0.004
-
-        inner_col = (0.22, 0.55, 0.79, 1.0)
-        # Suaviza a borda distante do mar em direção à bruma do horizonte (perspectiva aérea)
-        if sun_state is not None and "horizon_color" in sun_state:
-            hc = sun_state["horizon_color"]
-            outer_col = (
-                float(0.65 * inner_col[0] + 0.35 * min(0.85, float(hc[0]))),
-                float(0.65 * inner_col[1] + 0.35 * min(0.85, float(hc[1]))),
-                float(0.65 * inner_col[2] + 0.35 * min(0.95, float(hc[2]))),
-                1.0,
-            )
-        else:
-            outer_col = (0.34, 0.62, 0.84, 1.0)
+        uv_s = 1.0 / 32.0
+        du = self.sim_time * 0.012
+        dv = self.sim_time * 0.008
 
         glBindTexture(GL_TEXTURE_2D, ocean_tex_id)
+        glColor4f(0.22, 0.55, 0.79, 1.0)
         glNormal3f(0.0, 1.0, 0.0)
 
         # 4 grandes trapézios conectando o perímetro interno da malha de partículas ao horizonte
@@ -699,8 +671,7 @@ class OceanPhysicsSystem:
 
         glBegin(GL_QUADS)
         for p1, p2, p3, p4 in rings:
-            for pt, col in ((p1, inner_col), (p2, inner_col), (p3, outer_col), (p4, outer_col)):
-                glColor4f(*col)
+            for pt in (p1, p2, p3, p4):
                 glTexCoord2f(pt[0] * uv_s + du, pt[2] * uv_s + dv)
                 glVertex3f(pt[0], pt[1], pt[2])
         glEnd()
@@ -786,6 +757,56 @@ class OceanPhysicsSystem:
         glDepthMask(GL_TRUE)
         glPopAttrib()
 
+    def sample_mesh_height_vec(self, x_arr, z_arr, return_normals=False):
+        """
+        Avalia de forma vetorizada a altura Y exata sobre os triângulos renderizados
+        da malha física oceânica 96x96 (incluindo ondas de Gerstner + perturbação eta)
+        e retorna Y = 0.0 na saia externa do horizonte.
+        """
+        x_f = np.asarray(x_arr, dtype=np.float32)
+        z_f = np.asarray(z_arr, dtype=np.float32)
+
+        half_span = 0.5 * (self.GRID_N - 1) * self.GRID_STEP
+        origin_x = self.snap_ix * self.GRID_STEP - half_span
+        origin_z = self.snap_iz * self.GRID_STEP - half_span
+
+        fx = (x_f - origin_x) / self.GRID_STEP
+        fz = (z_f - origin_z) / self.GRID_STEP
+
+        max_cell = self.GRID_N - 2
+        inside = (fx >= 0.0) & (fx < float(self.GRID_N - 1)) & (fz >= 0.0) & (fz < float(self.GRID_N - 1))
+
+        ix = np.clip(np.floor(fx).astype(np.int32), 0, max_cell)
+        iz = np.clip(np.floor(fz).astype(np.int32), 0, max_cell)
+        u = np.clip(fx - ix, 0.0, 1.0)
+        v = np.clip(fz - iz, 0.0, 1.0)
+
+        ys = self.vertices[:, :, 1]
+        y00 = ys[iz, ix]
+        y10 = ys[iz + 1, ix]
+        y01 = ys[iz, ix + 1]
+        y11 = ys[iz + 1, ix + 1]
+
+        # Triangulação de OceanPhysicsSystem: (i00, i10, i11) para u <= v | (i00, i11, i01) para u > v
+        tri1 = (u <= v)
+        h_grid = np.where(
+            tri1,
+            y00 + v * (y10 - y00) + u * (y11 - y10),
+            y00 + u * (y01 - y00) + v * (y11 - y01),
+        )
+        h = np.where(inside, h_grid, 0.0).astype(np.float32)
+
+        if not return_normals:
+            return h
+
+        dhdx = np.where(tri1, (y11 - y10) / self.GRID_STEP, (y01 - y00) / self.GRID_STEP)
+        dhdz = np.where(tri1, (y10 - y00) / self.GRID_STEP, (y11 - y01) / self.GRID_STEP)
+        dhdx = np.where(inside, dhdx, 0.0)
+        dhdz = np.where(inside, dhdz, 0.0)
+        inv_l = 1.0 / np.sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz)
+        normals = np.stack([-dhdx * inv_l, inv_l, -dhdz * inv_l], axis=-1).astype(np.float32)
+        return h, normals
+
     def draw(self, aircraft, ocean_tex_id, lighting_enabled=True, textures_enabled=True, wireframe_mode=False, sun_state=None):
         """
         Renderiza a superfície física do corpo d'água (malha de partículas 96x96 + saia
@@ -813,7 +834,7 @@ class OceanPhysicsSystem:
         glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 56.0)
 
         # 1. Saia de horizonte externa conectada sem costuras à borda da malha física
-        self._draw_horizon_ocean_skirt(aircraft.pos, ocean_tex_id, sun_state=sun_state)
+        self._draw_horizon_ocean_skirt(aircraft.pos, ocean_tex_id)
 
         # 2. Malha física de partículas acopladas (96x96 = 18.050 triângulos via Client Arrays)
         glEnableClientState(GL_VERTEX_ARRAY)
@@ -942,3 +963,93 @@ def build_scene1_carrier_list(ocean_tex_id, deck_tex_id):
 
     glEndList()
     return dlist
+
+
+def build_carrier_deck_stencil_mask_list():
+    """
+    Compila uma Display List leve contendo o polígono exato da área útil do convés
+    do CVN-65 (via is_within_cvn65_deck_polygon) para recortar a Sombra Projetada
+    Planar no Stencil Buffer sem jamais vazar para fora das bordas do porta-aviões.
+    """
+    dlist = glGenLists(1)
+    glNewList(dlist, GL_COMPILE)
+
+    y_mask = CARRIER_DECK_Y + 0.018
+    z_min = -CARRIER_DECK_HALF_L - 6.0
+    z_max = CARRIER_DECK_HALF_L + 6.0
+    x_min = -CARRIER_DECK_HALF_W - 10.0
+    x_max = CARRIER_DECK_HALF_W + 10.0
+
+    dz = 2.0
+    dx = 0.5
+    xs = np.arange(x_min, x_max + dx * 0.5, dx, dtype=np.float32)
+
+    glBegin(GL_QUADS)
+    z = z_min
+    while z < z_max:
+        zc = z + dz * 0.5
+        in_span = False
+        span_start = 0.0
+        for x in xs:
+            inside = is_within_cvn65_deck_polygon(float(x), float(zc))
+            if inside and not in_span:
+                span_start = float(x)
+                in_span = True
+            elif not inside and in_span:
+                span_end = float(x)
+                glVertex3f(span_start, y_mask, z)
+                glVertex3f(span_end,   y_mask, z)
+                glVertex3f(span_end,   y_mask, z + dz)
+                glVertex3f(span_start, y_mask, z + dz)
+                in_span = False
+        if in_span:
+            glVertex3f(span_start, y_mask, z)
+            glVertex3f(float(xs[-1]), y_mask, z)
+            glVertex3f(float(xs[-1]), y_mask, z + dz)
+            glVertex3f(span_start, y_mask, z + dz)
+        z += dz
+    glEnd()
+
+    glEndList()
+    return dlist
+
+
+def sample_ocean_surface_vec(x_arr, z_arr, return_normals=False):
+    """Wrapper público para amostragem vetorizada da malha física do oceano (Sombra na Água)."""
+    return get_ocean_system().sample_mesh_height_vec(x_arr, z_arr, return_normals=return_normals)
+
+
+def is_ocean_shadow_blocked_by_carrier_vec(orig_verts, light_dir, hit_x, hit_z):
+    """
+    Identifica raios de sombra que interceptam o convés/casco do CVN-65 antes de
+    atingir a água, impedindo que uma sombra fantasma atravesse o porta-aviões
+    para aparecer na superfície do mar abaixo dele.
+    """
+    n = len(orig_verts)
+    blocked = np.zeros(n, dtype=bool)
+    lx, ly, lz = float(light_dir[0]), float(light_dir[1]), float(light_dir[2])
+    if ly <= 1e-4:
+        return blocked
+
+    # 1. Verifica se o ponto final na água cai sob a projeção do casco do CVN-65
+    hx_mod = ((hit_x + SCENE1_HALF_PERIOD) % SCENE1_PERIOD) - SCENE1_HALF_PERIOD
+    hz_mod = ((hit_z + SCENE1_HALF_PERIOD) % SCENE1_PERIOD) - SCENE1_HALF_PERIOD
+    under_hull = (np.abs(hx_mod) < 18.0) & (hz_mod >= -118.0) & (hz_mod <= 116.0)
+    blocked |= under_hull
+
+    # 2. Verifica se o raio vindo do caça cruza o plano do convés (Y = CARRIER_DECK_Y)
+    above_deck = orig_verts[:, 1] >= (CARRIER_DECK_Y - 0.5)
+    if np.any(above_deck):
+        idx_ab = np.where(above_deck)[0]
+        t_deck = (orig_verts[idx_ab, 1] - CARRIER_DECK_Y) / ly
+        dx_d = orig_verts[idx_ab, 0] - lx * t_deck
+        dz_d = orig_verts[idx_ab, 2] - lz * t_deck
+        dx_mod = ((dx_d + SCENE1_HALF_PERIOD) % SCENE1_PERIOD) - SCENE1_HALF_PERIOD
+        dz_mod = ((dz_d + SCENE1_HALF_PERIOD) % SCENE1_PERIOD) - SCENE1_HALF_PERIOD
+        # AABB rápido antes da checagem poligonal exata do convés
+        near_deck = (np.abs(dx_mod) <= (CARRIER_DECK_HALF_W + 12.0)) & (np.abs(dz_mod) <= (CARRIER_DECK_HALF_L + 8.0))
+        for k_local in np.where(near_deck)[0]:
+            if is_within_cvn65_deck_polygon(float(dx_mod[k_local]), float(dz_mod[k_local])):
+                blocked[idx_ab[k_local]] = True
+
+    return blocked
