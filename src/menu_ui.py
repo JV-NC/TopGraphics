@@ -253,7 +253,7 @@ class MenuUI:
         glColor4f(0.20, 0.95, 0.45, 1.0)
         draw_vector_text("TOP GRAPHICS - F-14 TOMCAT", cx, cy + 180.0, scale=18.0, align="center")
         glColor4f(0.60, 0.85, 0.95, 0.90)
-        draw_vector_text("SIMULADOR DE VOO 3D & HANGAR DE INSPECAO", cx, cy + 140.0, scale=9.0, align="center")
+        draw_vector_text("SIMULADOR DE VOO 3D", cx, cy + 140.0, scale=9.0, align="center")
 
         # Opções do menu
         opcoes = [

@@ -41,12 +41,14 @@ from f14_model import (
 from skin_manager import SkinManager
 from audio_manager import AudioManager
 from menu_ui import MenuUI
+from loading_screen import LoadingScreen
 from scene_carrier import (
     CARRIER_DECK_Y,
     create_ocean_texture,
     create_deck_texture,
     build_scene1_carrier_list,
     build_carrier_deck_stencil_mask_list,
+    get_ocean_system,
     update_ocean_physics,
     draw_physical_ocean,
     sample_ocean_surface_vec,
@@ -135,7 +137,8 @@ class TopGraphicsApp:
         initial_audio_scene = self.scene_mode if self.has_cli_scene else "menu"
         self.audio = AudioManager(
             initial_scene=initial_audio_scene,
-            initial_camera_mode=self.camera.mode
+            initial_camera_mode=self.camera.mode,
+            defer_load=True,
         )
 
         # Sistema de Controle / Gamepad (Detecção nativa do SO padrão XBOX via GLFW)
@@ -450,75 +453,306 @@ class TopGraphicsApp:
         glfw.make_context_current(window)
         glfw.swap_interval(1)
 
-        glfw.set_key_callback(window, self.key_callback)
-        glfw.set_mouse_button_callback(window, self.mouse_button_callback)
-        glfw.set_cursor_pos_callback(window, self.cursor_pos_callback)
-        glfw.set_scroll_callback(window, self.scroll_callback)
-
         glEnable(GL_DEPTH_TEST)
         glDepthFunc(GL_LEQUAL)
-        setup_lighting()
 
-        ocean_tex = create_ocean_texture()
-        deck_tex = create_deck_texture()
-        canyon_tex = create_canyon_texture()
-        wing_tex = create_wing_insignia_texture()
-        cloud_vapor_tex = create_cloud_vapor_texture()
+        # ======================================================================
+        # TELA DE CARREGAMENTO PROGRESSIVA (ASSETS GRÁFICOS, CENAS 3D E ÁUDIO)
+        # ======================================================================
+        loader = LoadingScreen(window=window)
+        self.gamepad.poll()
+        loader.gamepad_status = (
+            f"XBOX: {self.gamepad.device_name}"
+            if self.gamepad.connected
+            else "TECLADO / MOUSE (GAMEPAD PLUG-AND-PLAY)"
+        )
 
-        self.skin_manager = SkinManager(default_wing_tex_id=wing_tex)
+        n_audio_clips = self.audio.get_total_configured_clips()
+        n_graphic_steps = 16
+        total_assets = n_graphic_steps + n_audio_clips + 2
+        loaded_count = 0
 
-        player_fuselage_list = build_f14_static_fuselage_list(wing_tex)
-        player_skinned_fuselage_list = build_f14_skinned_fuselage_list()
-
-        scene1_list = build_scene1_carrier_list(ocean_tex, deck_tex)
-        scene2_list = build_scene2_canyon_list(canyon_tex)
-        scene3_list = build_scene3_inspection_list()
-        deck_stencil_mask_list = build_carrier_deck_stencil_mask_list()
-        inspection_stencil_mask_list = build_inspection_floor_stencil_mask_list()
-        clouds1_list = build_procedural_clouds_list(scene_mode=1)
-        clouds2_list = build_procedural_clouds_list(scene_mode=2)
-
-        # Inicia o stream de áudio contínuo
-        self.audio.start()
-
-        last_time = time.time()
-        sim_time = 0.0
-
-        print("\n" + "=" * 78)
-        print(" TOP GRAPHICS - SIMULADOR DE VOO F-14 TOMCAT (CEFET-MG)")
-        print("=" * 78)
-        print(" [F1 / F2 / F3]        : Selecionar Cenário Diretamente em Jogo")
-        print(" [ESC]                 : Abrir Menu de Pause (Pausa simulação e exibe opções)")
-        print(" [W / S]               : Potência (Throttle) / Segure 'S' no convés para Frear")
-        print(" [E]                   : Ligar / Desligar Pós-Combustor (Afterburner EFSC)")
-        print(" [Q]                   : Recolher / Baixar Trem de Pouso Retrátil (SFX + Arrasto)")
-        print(" [F]                   : Estender / Recolher Flaps (Ganho de Estol + FLAPS.wav, Trava >= 26°)")
-        print(" [B]                   : Abrir / Fechar Split Air Brakes no Beaver Tail (Freio Aerodinâmico)")
-        print(" [Setas Baixo / Cima]  : Puxar Manche (Subir/Decolar) / Empurrar (Mergulhar)")
-        print(" [Setas Esq / Dir]     : Rolagem (Roll - Inclinar Asas e acionar Spoilers)")
-        print(" [A / D]               : Guinada (Leme em voo / Direção da roda no convés)")
-        print(" [G]                   : Alternar Enflecamento das Asas (Auto <-> Manual)")
-        print(" [K / P] (Apenas F3)   : Trocar Padrão de Skin (K) e Paleta de Camuflagem (P)")
-        print(" [M / N]               : Mute Geral do Áudio (M) / Mute da Música (N)")
-        print(" [H]                   : Mostrar / Ocultar HUD Tático (e HUD de Skins na Cena 3)")
-        print(" [1 / 2 / 3]           : Câmeras (1/3: Áudio Externo | 2: Áudio Interno Cockpit)")
-        print(" [C / V]               : Alternar Horário Dia/Noite (C) / Fixar ou Retomar Ciclo (V)")
-        print(" [L / T / Z]           : Ligar/Desligar Luzes (L), Texturas (T), Wireframe (Z)")
-        print(" [R]                   : Reiniciar Posição/Atitude do Caça imediatamente")
-        print(" [ESC]                 : Sair")
-        print("-" * 78)
-        print(" GAMEPAD (PADRÃO XBOX — DETECÇÃO AUTOMÁTICA DO SO VIA GLFW):")
-        print("   LS (Y / X)          : Arfagem (Pitch) / Rolagem (Roll)")
-        print("   LT / RT             : Reduzir Throttle (+ Freio no Convés) / Aumentar Throttle")
-        print("   LB / RB             : Guinada Esquerda / Guinada Direita")
-        print("   A / B / X / Y       : Trem Pouso (A) | Air Brake (B) | Afterburner (X) | Cenas (Y)")
-        print("   LS (Clique)         : Toggle Flaps | RS (Clique): Alternar Câmera (1/2/3)")
-        print("   RS (X / Y)          : Mover Câmera Orbital (quando na Câmera 3)")
-        print("   START / BACK        : Pause (START) | Reiniciar Caça (BACK)")
-        print("   D-Pad               : Menus/Sliders | Voo: Dia/Noite, Asas, HUD, Ciclo | F3: Skins/Paleta")
-        print("=" * 78 + "\n")
+        def _boot_step(stage_id, stage_title, asset_label, action_fn, log_label, target_prog):
+            nonlocal loaded_count
+            if not loader.update(
+                progress=target_prog,
+                stage_title=stage_title,
+                asset_label=asset_label,
+                stage_id=stage_id,
+                assets_loaded=loaded_count,
+                assets_total=total_assets,
+                force_render=True,
+            ):
+                return None, False
+            result = action_fn()
+            loaded_count += 1
+            if not loader.update(
+                progress=target_prog,
+                stage_title=stage_title,
+                asset_label=asset_label,
+                stage_id=stage_id,
+                completed_log=log_label,
+                assets_loaded=loaded_count,
+                assets_total=total_assets,
+                force_render=True,
+            ):
+                return result, False
+            return result, True
 
         try:
+            # Frame inicial imediato (0%) para exibir a tela de loading sem atraso
+            if not loader.update(
+                0.01,
+                stage_title="ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                asset_label="CONFIGURANDO ILUMINACAO PHONG & PIPELINE OPENGL",
+                stage_id="textures",
+                assets_loaded=0,
+                assets_total=total_assets,
+                force_render=True,
+            ):
+                return
+
+            # --- ETAPA 1: ILUMINAÇÃO, TEXTURAS & SKIN MANAGER (0% -> 28%) ---
+            _, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                               "PIPELINE PHONG / GOURAUD (GL_LIGHT0..2)",
+                               setup_lighting, "ILUMINACAO PHONG 3 FONTES", 0.04)
+            if not ok:
+                return
+
+            ocean_tex, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                       "OCEAN_WATER.PNG [SEAMLESS + MIPMAPS]",
+                                       create_ocean_texture, "TEXTURA OCEANO (SEAMLESS)", 0.09)
+            if not ok:
+                return
+
+            deck_tex, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                      "CONVES CVN-65 [PROCEDURAL 1024X1024]",
+                                      create_deck_texture, "CONVES CVN-65 (1024X1024)", 0.14)
+            if not ok:
+                return
+
+            canyon_tex, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                        "SANDSTONE.PNG [SEAMLESS 1024X512]",
+                                        create_canyon_texture, "TEXTURA CANION (SEAMLESS)", 0.19)
+            if not ok:
+                return
+
+            wing_tex, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                      "INSIGNIA NAVAL VF-84 JOLLY ROGERS",
+                                      create_wing_insignia_texture, "INSIGNIA NAVAL VF-84", 0.22)
+            if not ok:
+                return
+
+            cloud_vapor_tex, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                             "VAPOR DE NUVENS RGBA [PROCEDURAL]",
+                                             create_cloud_vapor_texture, "VAPOR DE NUVENS RGBA", 0.25)
+            if not ok:
+                return
+
+            self.skin_manager, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
+                                               "SKIN MANAGER [METALICAS + CAMUFLAGENS]",
+                                               lambda: SkinManager(default_wing_tex_id=wing_tex),
+                                               "CATALOGO DE SKINS & PALETAS", 0.28)
+            if not ok:
+                return
+
+            # --- ETAPA 2: MODELOS 3D, SOMBRAS & CENÁRIOS (28% -> 56%) ---
+            player_fuselage_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "F-14 TOMCAT [FUSELAGEM + CANOPY BEZIER]",
+                lambda: build_f14_static_fuselage_list(wing_tex),
+                "F-14 TOMCAT (PADRAO VF-84)", 0.32
+            )
+            if not ok:
+                return
+
+            player_skinned_fuselage_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "F-14 TOMCAT [MALHA UV TRIPLANAR SKINS]",
+                build_f14_skinned_fuselage_list,
+                "F-14 TOMCAT (MALHA SKINS)", 0.35
+            )
+            if not ok:
+                return
+
+            scene1_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "CENA 1: PORTA-AVIOES USS ENTERPRISE CVN-65",
+                lambda: build_scene1_carrier_list(ocean_tex, deck_tex),
+                "USS ENTERPRISE (CVN-65)", 0.40
+            )
+            if not ok:
+                return
+
+            scene2_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "CENA 2: CANION PERIODICO + 34 ROCHAS 3D",
+                lambda: build_scene2_canyon_list(canyon_tex),
+                "CANION PROCEDURAL (TRENCH RUN)", 0.45
+            )
+            if not ok:
+                return
+
+            scene3_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "CENA 3: HANGAR DE INSPECAO 360 GRAUS",
+                build_scene3_inspection_list,
+                "HANGAR DE INSPECAO 360", 0.48
+            )
+            if not ok:
+                return
+
+            deck_stencil_mask_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "MASCARA STENCIL DE SOMBRA DO CONVES CVN-65",
+                build_carrier_deck_stencil_mask_list,
+                "MASCARA STENCIL CONVES", 0.50
+            )
+            if not ok:
+                return
+
+            inspection_stencil_mask_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "MASCARA STENCIL DA PLATAFORMA DE INSPECAO",
+                build_inspection_floor_stencil_mask_list,
+                "MASCARA STENCIL INSPECAO", 0.51
+            )
+            if not ok:
+                return
+
+            clouds1_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "NUVENS VOLUMETRICAS (CENA 1 - PACIFICO)",
+                lambda: build_procedural_clouds_list(scene_mode=1),
+                "NUVENS PROCEDURAIS (CENA 1)", 0.53
+            )
+            if not ok:
+                return
+
+            clouds2_list, ok = _boot_step(
+                "geometry", "ETAPA 2/4: MODELOS 3D, SOMBRAS & CENARIOS",
+                "NUVENS VOLUMETRICAS & MALHA FISICA (CENA 2)",
+                lambda: (
+                    get_ocean_system(),
+                    sample_canyon_mesh_height_vec(0.0, 0.0, False),
+                    build_procedural_clouds_list(scene_mode=2),
+                )[2],
+                "NUVENS + MALHAS FISICAS", 0.56
+            )
+            if not ok:
+                return
+
+            # --- ETAPA 3: MOTOR DE ÁUDIO & DSP EM TEMPO REAL (56% -> 95%) ---
+            if not loader.update(
+                0.57,
+                stage_title="ETAPA 3/4: MOTOR DE AUDIO & DSP (44.1 KHZ)",
+                asset_label="CARREGANDO TURBINAS, SFX, AMBIENTES E TRILHAS...",
+                stage_id="audio",
+                assets_loaded=loaded_count,
+                assets_total=total_assets,
+                force_render=True,
+            ):
+                return
+
+            audio_base_loaded = loaded_count
+
+            def _on_audio_clip_progress(done_idx, total_clips, clip_name, asset_name, dsp_note, clip_ok):
+                nonlocal loaded_count
+                loaded_count = audio_base_loaded + done_idx
+                prog = 0.57 + 0.37 * (done_idx / float(max(1, total_clips)))
+                log_entry = f"{asset_name.upper()} [{dsp_note}]" if clip_ok else None
+                loader.update(
+                    progress=prog,
+                    stage_title=f"ETAPA 3/4: MOTOR DE AUDIO & DSP ({done_idx:02d}/{total_clips:02d})",
+                    asset_label=f"{asset_name.upper()} [{dsp_note}]",
+                    stage_id="audio",
+                    completed_log=log_entry,
+                    assets_loaded=loaded_count,
+                    assets_total=total_assets,
+                    force_render=(done_idx == total_clips or done_idx % 2 == 1),
+                )
+
+            self.audio.load_all_clips_stepwise(
+                on_progress=_on_audio_clip_progress,
+                should_abort=lambda: bool(glfw.window_should_close(window)),
+            )
+            if glfw.window_should_close(window):
+                return
+
+            _, ok = _boot_step(
+                "audio", "ETAPA 3/4: MOTOR DE AUDIO & DSP (44.1 KHZ)",
+                "INICIANDO STREAM SOUNDDEVICE (44100 HZ ESTEREO)",
+                self.audio.start,
+                "STREAM DE AUDIO INICIADO", 0.96
+            )
+            if not ok:
+                return
+
+            # --- ETAPA 4: PERIFÉRICOS, GAMEPAD & VERIFICAÇÃO FINAL (96% -> 100%) ---
+            def _finalize_peripherals():
+                self.gamepad.poll()
+                loader.gamepad_status = (
+                    f"XBOX: {self.gamepad.device_name}"
+                    if self.gamepad.connected
+                    else "TECLADO / MOUSE (GAMEPAD PLUG-AND-PLAY)"
+                )
+
+            _, ok = _boot_step(
+                "peripherals", "ETAPA 4/4: PERIFERICOS & GAMEPAD XBOX",
+                "VERIFICANDO CONTROLE XBOX & CALIBRACAO DE EIXOS",
+                _finalize_peripherals,
+                "PERIFERICOS PRONTOS", 1.00
+            )
+            if not ok:
+                return
+
+            if not loader.finish_and_transition(hold_seconds=0.38, fade_seconds=0.22):
+                return
+
+            # Registra callbacks de teclado/mouse após o loading para evitar cliques vazados
+            glfw.set_key_callback(window, self.key_callback)
+            glfw.set_mouse_button_callback(window, self.mouse_button_callback)
+            glfw.set_cursor_pos_callback(window, self.cursor_pos_callback)
+            glfw.set_scroll_callback(window, self.scroll_callback)
+
+            last_time = time.time()
+            sim_time = 0.0
+
+            print("\n" + "=" * 78)
+            print(" TOP GRAPHICS - SIMULADOR DE VOO F-14 TOMCAT (CEFET-MG)")
+            print("=" * 78)
+            print(" [F1 / F2 / F3]        : Selecionar Cenário Diretamente em Jogo")
+            print(" [ESC]                 : Abrir Menu de Pause (Pausa simulação e exibe opções)")
+            print(" [W / S]               : Potência (Throttle) / Segure 'S' no convés para Frear")
+            print(" [E]                   : Ligar / Desligar Pós-Combustor (Afterburner EFSC)")
+            print(" [Q]                   : Recolher / Baixar Trem de Pouso Retrátil (SFX + Arrasto)")
+            print(" [F]                   : Estender / Recolher Flaps (Ganho de Estol + FLAPS.wav, Trava >= 26°)")
+            print(" [B]                   : Abrir / Fechar Split Air Brakes no Beaver Tail (Freio Aerodinâmico)")
+            print(" [Setas Baixo / Cima]  : Puxar Manche (Subir/Decolar) / Empurrar (Mergulhar)")
+            print(" [Setas Esq / Dir]     : Rolagem (Roll - Inclinar Asas e acionar Spoilers)")
+            print(" [A / D]               : Guinada (Leme em voo / Direção da roda no convés)")
+            print(" [G]                   : Alternar Enflecamento das Asas (Auto <-> Manual)")
+            print(" [K / P] (Apenas F3)   : Trocar Padrão de Skin (K) e Paleta de Camuflagem (P)")
+            print(" [M / N]               : Mute Geral do Áudio (M) / Mute da Música (N)")
+            print(" [H]                   : Mostrar / Ocultar HUD Tático (e HUD de Skins na Cena 3)")
+            print(" [1 / 2 / 3]           : Câmeras (1/3: Áudio Externo | 2: Áudio Interno Cockpit)")
+            print(" [C / V]               : Alternar Horário Dia/Noite (C) / Fixar ou Retomar Ciclo (V)")
+            print(" [L / T / Z]           : Ligar/Desligar Luzes (L), Texturas (T), Wireframe (Z)")
+            print(" [R]                   : Reiniciar Posição/Atitude do Caça imediatamente")
+            print(" [ESC]                 : Sair")
+            print("-" * 78)
+            print(" GAMEPAD (PADRÃO XBOX — DETECÇÃO AUTOMÁTICA DO SO VIA GLFW):")
+            print("   LS (Y / X)          : Arfagem (Pitch) / Rolagem (Roll)")
+            print("   LT / RT             : Reduzir Throttle (+ Freio no Convés) / Aumentar Throttle")
+            print("   LB / RB             : Guinada Esquerda / Guinada Direita")
+            print("   A / B / X / Y       : Trem Pouso (A) | Air Brake (B) | Afterburner (X) | Cenas (Y)")
+            print("   LS (Clique)         : Toggle Flaps | RS (Clique): Alternar Câmera (1/2/3)")
+            print("   RS (X / Y)          : Mover Câmera Orbital (quando na Câmera 3)")
+            print("   START / BACK        : Pause (START) | Reiniciar Caça (BACK)")
+            print("   D-Pad               : Menus/Sliders | Voo: Dia/Noite, Asas, HUD, Ciclo | F3: Skins/Paleta")
+            print("=" * 78 + "\n")
+
+
             while not glfw.window_should_close(window):
                 now = time.time()
                 dt = min(0.05, now - last_time)
