@@ -21,6 +21,7 @@ from hud import draw_vector_text, _draw_hud_panel_box
 
 INSPECTION_CENTER_Y = 15.0
 INSPECTION_FLOOR_Y = -12.0   # 27m abaixo do F-14: livre de obstrução mesmo em -80° sem zoom!
+INSPECTION_KEY_LIGHT_DIR = [0.45, 0.82, 0.35]  # Direção da GL_LIGHT0 de estúdio (Sombra Planar)
 
 
 def apply_inspection_lighting(lighting_enabled=True):
@@ -141,12 +142,32 @@ def build_scene3_inspection_list():
     return dlist
 
 
+
+def build_inspection_floor_stencil_mask_list():
+    """
+    Compila o disco circular (R = 30m) da plataforma de inspeção em Y = INSPECTION_FLOOR_Y
+    para recortar a Sombra Projetada Planar do F-14 dentro dos limites da plataforma.
+    """
+    dlist = glGenLists(1)
+    glNewList(dlist, GL_COMPILE)
+    y_mask = INSPECTION_FLOOR_Y + 0.015
+    segments = 64
+    glBegin(GL_TRIANGLE_FAN)
+    glVertex3f(0.0, y_mask, 0.0)
+    for i in range(segments + 1):
+        ang = (2.0 * math.pi * i) / segments
+        glVertex3f(30.0 * math.cos(ang), y_mask, 30.0 * math.sin(ang))
+    glEnd()
+    glEndList()
+    return dlist
+
+
 def draw_inspection_overlay(width, height, aircraft, skin_manager, scene_mode=3):
     """
     Desenha o painel superior esquerdo de Customização de Skins EXCLUSIVAMENTE
     quando o usuário está na Cena 3 (Modo de Inspeção).
     """
-    if scene_mode != 3 or skin_manager is None:
+    if scene_mode != 3 or skin_manager is None or width <= 0 or height <= 0:
         return
 
     pat_name, pal_name, swatches = skin_manager.get_hud_summary()
@@ -154,7 +175,7 @@ def draw_inspection_overlay(width, height, aircraft, skin_manager, scene_mode=3)
     glMatrixMode(GL_PROJECTION)
     glPushMatrix()
     glLoadIdentity()
-    gluOrtho2D(0, width, 0, height)
+    glOrtho(0.0, float(width), 0.0, float(height), -1.0, 1.0)
 
     glMatrixMode(GL_MODELVIEW)
     glPushMatrix()

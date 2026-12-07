@@ -35,18 +35,26 @@ from f14_model import (
     build_f14_static_fuselage_list,
     build_f14_skinned_fuselage_list,
     draw_f14_complete,
+    draw_f14_shadow_silhouette,
+    get_f14_shadow_quad_mesh,
 )
 from skin_manager import SkinManager
 from audio_manager import AudioManager
 from menu_ui import MenuUI
 from scene_carrier import (
+    CARRIER_DECK_Y,
     create_ocean_texture,
     create_deck_texture,
     build_scene1_carrier_list,
+    build_carrier_deck_stencil_mask_list,
     update_ocean_physics,
     draw_physical_ocean,
+    sample_ocean_surface_vec,
+    is_ocean_shadow_blocked_by_carrier_vec,
 )
 from scene_canyon import (
+    canyon_height_func,
+    sample_canyon_mesh_height_vec,
     create_canyon_texture,
     build_scene2_canyon_list,
     update_canyon_dust,
@@ -54,8 +62,11 @@ from scene_canyon import (
     reset_canyon_dust,
 )
 from scene_inspection import (
+    INSPECTION_FLOOR_Y,
+    INSPECTION_KEY_LIGHT_DIR,
     apply_inspection_lighting,
     build_scene3_inspection_list,
+    build_inspection_floor_stencil_mask_list,
     draw_inspection_overlay,
 )
 from scene_utils import (
@@ -69,6 +80,12 @@ from scene_utils import (
     draw_ocean_sun_glitter,
     draw_procedural_clouds,
     draw_periodic_scene,
+    get_visible_periodic_offsets,
+    draw_planar_shadow,
+    draw_surface_conforming_shadow,
+    update_wingtip_trails,
+    draw_wingtip_trails,
+    reset_wingtip_trails,
 )
 from renderer_utils import setup_lighting, load_window_icon_images
 from hud import draw_flight_hud, draw_crash_overlay
@@ -149,6 +166,7 @@ class TopGraphicsApp:
         self.scene_mode = target_scene
         self.player.reset(self.scene_mode)
         reset_canyon_dust()
+        reset_wingtip_trails()
 
         if self.scene_mode == 3:
             self.camera.set_mode(3, scene_mode=3)
@@ -241,6 +259,7 @@ class TopGraphicsApp:
         if gp.just_pressed(BTN_BACK):
             self.player.reset(self.scene_mode)
             reset_canyon_dust()
+            reset_wingtip_trails()
             if self.scene_mode == 3:
                 self.camera.set_mode(3, scene_mode=3)
             else:
@@ -353,6 +372,7 @@ class TopGraphicsApp:
             elif key == glfw.KEY_R:
                 self.player.reset(self.scene_mode)
                 reset_canyon_dust()
+                reset_wingtip_trails()
                 if self.scene_mode == 3:
                     self.camera.set_mode(3, scene_mode=3)
                 else:
@@ -415,6 +435,7 @@ class TopGraphicsApp:
             print("Falha ao inicializar o GLFW.")
             return
 
+        glfw.window_hint(glfw.STENCIL_BITS, 8)
         window = glfw.create_window(
             1280, 720,
             "Top Graphics - F-14 Tomcat 3D Flight Simulator (CEFET-MG)",
@@ -452,6 +473,8 @@ class TopGraphicsApp:
         scene1_list = build_scene1_carrier_list(ocean_tex, deck_tex)
         scene2_list = build_scene2_canyon_list(canyon_tex)
         scene3_list = build_scene3_inspection_list()
+        deck_stencil_mask_list = build_carrier_deck_stencil_mask_list()
+        inspection_stencil_mask_list = build_inspection_floor_stencil_mask_list()
         clouds1_list = build_procedural_clouds_list(scene_mode=1)
         clouds2_list = build_procedural_clouds_list(scene_mode=2)
 
@@ -512,13 +535,17 @@ class TopGraphicsApp:
                         self.ui.handle_key(gp_key, glfw.PRESS, self)
 
                 width, height = glfw.get_framebuffer_size(window)
-                height = max(1, height)
+                if width <= 0 or height <= 0:
+                    # Janela minimizada ou ainda inicializando o framebuffer no Windows:
+                    # evita chamar glViewport/glOrtho/gluPerspective com dimensão nula (GL_INVALID_VALUE 1281).
+                    time.sleep(0.016)
+                    continue
                 glViewport(0, 0, width, height)
 
                 # Se estiver no Menu Principal, renderiza apenas o Menu e reproduz trilha de menu
                 if self.ui.estado_atual == MenuUI.ESTADO_MENU:
                     glClearColor(0.02, 0.05, 0.09, 1.0)
-                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
                     self.audio.set_scene("menu")  # Garante música de menu/inspeção e motores desligados
                     self.audio.update(dt=0.0, throttle=0.0, afterburner=False, crashed=False, aircraft_speed=0.0, on_ground=True)
                     self.ui.draw(width, height)
@@ -590,6 +617,8 @@ class TopGraphicsApp:
                 elif self.scene_mode == 2:
                     update_canyon_dust(simulation_dt, self.player, sim_time)
 
+                update_wingtip_trails(simulation_dt, self.player, self.scene_mode)
+
                 # Sincroniza o áudio (pausado suavemente se pause/config)
                 audio_dt = 0.0 if is_paused else dt
                 self.audio.update(
@@ -615,7 +644,7 @@ class TopGraphicsApp:
                     )
                     apply_sunrise_lighting(sun_state, self.lighting_enabled)
 
-                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
 
                 glMatrixMode(GL_PROJECTION)
                 glLoadIdentity()
@@ -677,6 +706,81 @@ class TopGraphicsApp:
                 else:
                     glDisable(GL_TEXTURE_2D)
 
+                # Sombras Projetadas (Planar em superfícies planas + Ray-Marched Conformada em ondas e cânion)
+                if self.lighting_enabled and not self.wireframe_mode and not self.player.crashed:
+                    if self.scene_mode == 1:
+                        df = float(sun_state.get("daylight_factor", 0.7))
+                        base_a = 0.22 + 0.26 * df
+                        py = float(self.player.pos[1])
+
+                        # 1A. Sombra Projetada Planar exata sobre o convés do CVN-65 (recortada por Stencil)
+                        if py >= CARRIER_DECK_Y - 0.5:
+                            alt_deck = max(0.0, py - CARRIER_DECK_Y)
+                            if alt_deck < 95.0:
+                                fade_d = max(0.0, 1.0 - alt_deck / 95.0)
+                                offsets = get_visible_periodic_offsets(self.player.pos, scene_mode=1)
+                                draw_planar_shadow(
+                                    lambda: draw_f14_shadow_silhouette(self.player),
+                                    plane_normal=[0.0, 1.0, 0.0],
+                                    plane_point=[0.0, CARRIER_DECK_Y + 0.03, 0.0],
+                                    light_dir=sun_state["light_dir"],
+                                    alpha=base_a * fade_d,
+                                    stencil_mask_dlist=deck_stencil_mask_list,
+                                    mask_offsets=offsets,
+                                    use_depth_test=True,
+                                )
+
+                        # 1B. Sombra Conformada sobre as ondas 3D do Oceano (bloqueada onde o CVN-65 intercepta o raio)
+                        if (not self.player.on_ground) and (1.2 < py < 105.0):
+                            sh_verts, sh_quads = get_f14_shadow_quad_mesh(self.player)
+                            draw_surface_conforming_shadow(
+                                sh_verts,
+                                sh_quads,
+                                height_sampler_fn=sample_ocean_surface_vec,
+                                light_dir=sun_state["light_dir"],
+                                base_alpha=base_a * 0.90,
+                                max_ray_dist=185.0,
+                                normal_offset=0.22,
+                                coarse_steps=10,
+                                bisect_steps=4,
+                                max_t_spread=20.0,
+                                max_quad_edge=16.0,
+                                ray_blocker_fn=is_ocean_shadow_blocked_by_carrier_vec,
+                                t_window_min_y=-3.0,
+                                t_window_max_y=3.0,
+                            )
+
+                    elif self.scene_mode == 2:
+                        # 2. Sombra Conformada por Ray-Marching sobre a malha exata do Cânion (leito + encostas/paredões)
+                        df = float(sun_state.get("daylight_factor", 0.7))
+                        base_a = 0.24 + 0.26 * df
+                        sh_verts, sh_quads = get_f14_shadow_quad_mesh(self.player)
+                        draw_surface_conforming_shadow(
+                            sh_verts,
+                            sh_quads,
+                            height_sampler_fn=sample_canyon_mesh_height_vec,
+                            light_dir=sun_state["light_dir"],
+                            base_alpha=base_a,
+                            max_ray_dist=145.0,
+                            normal_offset=0.24,
+                            coarse_steps=42,
+                            bisect_steps=5,
+                            max_t_spread=16.0,
+                            max_quad_edge=14.0,
+                        )
+
+                    elif self.scene_mode == 3:
+                        # 3. Sombra Projetada Planar sobre a plataforma tática de inspeção (recortada por Stencil)
+                        draw_planar_shadow(
+                            lambda: draw_f14_shadow_silhouette(self.player),
+                            plane_normal=[0.0, 1.0, 0.0],
+                            plane_point=[0.0, INSPECTION_FLOOR_Y + 0.03, 0.0],
+                            light_dir=INSPECTION_KEY_LIGHT_DIR,
+                            alpha=0.38,
+                            stencil_mask_dlist=inspection_stencil_mask_list,
+                            use_depth_test=False,
+                        )
+
                 if self.camera.mode != 2:
                     draw_f14_complete(
                         self.player,
@@ -686,6 +790,10 @@ class TopGraphicsApp:
                         skin_manager=self.skin_manager,
                         skinned_fuselage_dlist=player_skinned_fuselage_list,
                     )
+
+                # Rastros de condensação nas pontas das asas via Curvas de Bézier Cúbicas
+                if self.scene_mode in (1, 2):
+                    draw_wingtip_trails(sun_state=sun_state, wireframe_mode=self.wireframe_mode)
 
                 # Partículas de poeira e areia em voo rasante no Cânion (renderizadas após a cena e o caça)
                 if self.scene_mode == 2:

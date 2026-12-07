@@ -905,3 +905,74 @@ def build_scene2_canyon_list(canyon_tex_id):
 
     glEndList()
     return dlist
+
+
+# ==============================================================================
+# AMOSTRAGEM EXATA DA MALHA TRIANGULAR DO CÂNION (PARA SOMBRA CONFORMADA)
+# ==============================================================================
+
+_CANYON_MESH_DX = 12.0
+_CANYON_MESH_DZ = 16.0
+_CANYON_MESH_NX = int(round(SCENE2_SPAN_X / _CANYON_MESH_DX))
+_CANYON_MESH_NZ = int(round(SCENE2_SPAN_Z / _CANYON_MESH_DZ))
+_CANYON_MESH_HEIGHTS = None
+
+
+def _get_canyon_mesh_heights():
+    """
+    Pré-calcula e mantém em cache a grade exata (61 x 126) usada em build_scene2_canyon_list,
+    garantindo correspondência milimétrica entre os triângulos renderizados e a sombra.
+    """
+    global _CANYON_MESH_HEIGHTS
+    if _CANYON_MESH_HEIGHTS is None:
+        xs = np.linspace(SCENE2_X_MIN, SCENE2_X_MAX, _CANYON_MESH_NX + 1, dtype=np.float32)
+        zs = np.linspace(SCENE2_Z_MIN, SCENE2_Z_MAX, _CANYON_MESH_NZ + 1, dtype=np.float32)
+        xv, zv = np.meshgrid(xs, zs, indexing="ij")
+        h = _canyon_height_vec(xv, zv)
+        h[-1, :] = h[0, :]
+        h[:, -1] = h[:, 0]
+        _CANYON_MESH_HEIGHTS = h
+    return _CANYON_MESH_HEIGHTS
+
+
+def sample_canyon_mesh_height_vec(x_arr, z_arr, return_normals=False):
+    """
+    Avalia de forma vetorizada a altitude Y exata sobre os triângulos renderizados
+    da Cena 2 (usando a mesma diagonal (p00->p11) de build_scene2_canyon_list).
+    Se return_normals=True, retorna também a normal unitária exata de cada triângulo.
+    """
+    heights = _get_canyon_mesh_heights()
+    xw = ((x_arr - SCENE2_X_MIN) % SCENE2_SPAN_X) + SCENE2_X_MIN
+    zw = ((z_arr - SCENE2_Z_MIN) % SCENE2_SPAN_Z) + SCENE2_Z_MIN
+
+    fx = (xw - SCENE2_X_MIN) / _CANYON_MESH_DX
+    fz = (zw - SCENE2_Z_MIN) / _CANYON_MESH_DZ
+    fi = np.floor(fx)
+    fj = np.floor(fz)
+
+    i = fi.astype(np.int32) % _CANYON_MESH_NX
+    j = fj.astype(np.int32) % _CANYON_MESH_NZ
+    u = fx - fi
+    v = fz - fj
+
+    y00 = heights[i, j]
+    y10 = heights[i + 1, j]
+    y01 = heights[i, j + 1]
+    y11 = heights[i + 1, j + 1]
+
+    # Triângulo 1: (p00, p01, p11) -> u <= v | Triângulo 2: (p00, p11, p10) -> u > v
+    tri1 = (u <= v)
+    h = np.where(
+        tri1,
+        y00 + u * (y11 - y01) + v * (y01 - y00),
+        y00 + u * (y10 - y00) + v * (y11 - y10),
+    ).astype(np.float32)
+
+    if not return_normals:
+        return h
+
+    dhdx = np.where(tri1, (y11 - y01) / _CANYON_MESH_DX, (y10 - y00) / _CANYON_MESH_DX)
+    dhdz = np.where(tri1, (y01 - y00) / _CANYON_MESH_DZ, (y11 - y10) / _CANYON_MESH_DZ)
+    inv_l = 1.0 / np.sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz)
+    normals = np.stack([-dhdx * inv_l, inv_l, -dhdz * inv_l], axis=-1).astype(np.float32)
+    return h, normals

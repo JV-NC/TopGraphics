@@ -21,7 +21,12 @@ import math
 import numpy as np
 from OpenGL.GL import *
 
-from math_utils import normalize
+from math_utils import (
+    normalize,
+    build_planar_shadow_matrix,
+    catmull_rom_to_cubic_bezier,
+    sample_cubic_bezier,
+)
 
 
 # ==============================================================================
@@ -1048,3 +1053,486 @@ def draw_procedural_clouds(clouds_dlist, cloud_tex_id, sim_time, player_pos=None
         glPopMatrix()
 
     glPopAttrib()
+
+
+# ==============================================================================
+# 3. SOMBRA PROJETADA PLANAR COM MATRIZ 4x4 E STENCIL BUFFER (SEM DOUBLE-BLEND)
+# ==============================================================================
+
+_STENCIL_BITS_CACHE = None
+
+
+def _has_stencil_buffer():
+    global _STENCIL_BITS_CACHE
+    if _STENCIL_BITS_CACHE is None:
+        try:
+            _STENCIL_BITS_CACHE = int(glGetIntegerv(GL_STENCIL_BITS)) > 0
+        except Exception:
+            _STENCIL_BITS_CACHE = False
+    return _STENCIL_BITS_CACHE
+
+
+def draw_planar_shadow(
+    draw_shadow_fn,
+    plane_normal,
+    plane_point,
+    light_dir,
+    alpha=0.40,
+    stencil_mask_dlist=None,
+    mask_offsets=None,
+    use_depth_test=True,
+):
+    """
+    Projeta a silhueta desenhada por 'draw_shadow_fn()' sobre um plano 3D usando a
+    Matriz de Projeção Planar de Sombra (build_planar_shadow_matrix).
+      - Com Stencil Buffer ativo (8 bits): recorta a sombra exatamente à superfície
+        (stencil_mask_dlist) e usa GL_INCR para impedir dupla mesclagem (double-blending)
+        onde triângulos da silhueta se sobrepõem.
+      - Com GL_POLYGON_OFFSET_FILL: elimina qualquer Z-fighting com o piso/convés.
+    """
+    if alpha <= 0.01:
+        return
+
+    l_vec = normalize(np.asarray(light_dir, dtype=np.float32))
+    shadow_mat = build_planar_shadow_matrix(
+        plane_normal,
+        plane_point,
+        [float(l_vec[0]), float(l_vec[1]), float(l_vec[2]), 0.0],
+    )
+    if shadow_mat is None:
+        return
+
+    use_stencil = _has_stencil_buffer()
+
+    glPushAttrib(
+        GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT
+        | GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT
+    )
+    glDisable(GL_LIGHTING)
+    glDisable(GL_TEXTURE_2D)
+    glDisable(GL_CULL_FACE)
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+    glDepthMask(GL_FALSE)
+    glEnable(GL_POLYGON_OFFSET_FILL)
+    glPolygonOffset(-2.5, -2.5)
+
+    if use_depth_test:
+        glEnable(GL_DEPTH_TEST)
+        glDepthFunc(GL_LEQUAL)
+    else:
+        glDisable(GL_DEPTH_TEST)
+
+    if use_stencil:
+        glClear(GL_STENCIL_BUFFER_BIT)
+        glEnable(GL_STENCIL_TEST)
+
+        if stencil_mask_dlist is not None:
+            # Passo 1: marca apenas pixels visíveis da superfície receptora com Stencil = 1
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)
+            glStencilFunc(GL_ALWAYS, 1, 0xFF)
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE)
+            offsets = mask_offsets if mask_offsets is not None else [(0.0, 0.0)]
+            for ox, oz in offsets:
+                if abs(ox) < 1e-3 and abs(oz) < 1e-3:
+                    glCallList(stencil_mask_dlist)
+                else:
+                    glPushMatrix()
+                    glTranslatef(ox, 0.0, oz)
+                    glCallList(stencil_mask_dlist)
+                    glPopMatrix()
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
+            # Passo 2: projeta sombra apenas onde Stencil == 1 e incrementa para 2 (sem double-blend)
+            glStencilFunc(GL_EQUAL, 1, 0xFF)
+            glStencilOp(GL_KEEP, GL_KEEP, GL_INCR)
+        else:
+            # Sem máscara de recorte (ex: chão do cânion): ainda impede double-blend com Stencil 0 -> 1
+            glStencilFunc(GL_EQUAL, 0, 0xFF)
+            glStencilOp(GL_KEEP, GL_KEEP, GL_INCR)
+
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    glColor4f(0.02, 0.03, 0.06, float(alpha))
+
+    glPushMatrix()
+    glMultMatrixf(shadow_mat)
+    draw_shadow_fn()
+    glPopMatrix()
+
+    glPopAttrib()
+
+
+
+
+def draw_surface_conforming_shadow(
+    world_verts,
+    quad_indices,
+    height_sampler_fn,
+    light_dir,
+    base_alpha=0.40,
+    max_ray_dist=140.0,
+    normal_offset=0.20,
+    coarse_steps=38,
+    bisect_steps=5,
+    max_t_spread=16.0,
+    max_quad_edge=14.0,
+    ray_blocker_fn=None,
+    t_window_min_y=None,
+    t_window_max_y=None,
+):
+    """
+    Projeta uma malha subdividida (world_verts, quad_indices) sobre qualquer superfície
+    NÃO-PLANA y = H(x, z) (ondas físicas do oceano ou terreno/paredões do cânion) via
+    Ray-Marching vetorizado em NumPy + Bisseção ao longo do raio luminoso (-light_dir).
+
+    Recursos anti-artefato:
+      - Amostragem sobre a malha triangular exata renderizada (zero discrepância com Z-buffer).
+      - Deslocamento ao longo da normal da superfície (+normal_offset) + glPolygonOffset.
+      - Descarte de quads que cruzam descontinuidades abruptas (ex: borda de precipício).
+      - Bloqueio opcional (ray_blocker_fn) para impedir que a sombra atravesse o CVN-65.
+      - Stencil Buffer (GL_EQUAL 0 -> GL_INCR) para evitar double-blending em sobreposições.
+    """
+    if base_alpha <= 0.01 or len(world_verts) == 0 or len(quad_indices) == 0:
+        return
+
+    l_vec = normalize(np.asarray(light_dir, dtype=np.float32))
+    lx, ly, lz = float(l_vec[0]), float(l_vec[1]), float(l_vec[2])
+    if ly <= 0.05:
+        return
+
+    verts = np.asarray(world_verts, dtype=np.float32)
+    n_verts = len(verts)
+
+    # Define o intervalo [t_start, t_end] de busca ao longo do raio P(t) = v - t * L
+    if t_window_min_y is not None and t_window_max_y is not None:
+        # Caminho ultrarrápido para superfícies de amplitude vertical limitada (ex: Oceano)
+        t_start = np.maximum(0.0, (verts[:, 1] - float(t_window_max_y)) / ly)
+        t_end = np.minimum(float(max_ray_dist), (verts[:, 1] - float(t_window_min_y)) / ly)
+        valid_range = t_end > (t_start + 1e-3)
+        if not np.any(valid_range):
+            return
+        fracs = np.linspace(0.0, 1.0, max(4, int(coarse_steps)), dtype=np.float32)
+        t_grid = t_start[:, None] + (t_end - t_start)[:, None] * fracs[None, :]
+    else:
+        # Caminho geral para terrenos acidentados e paredões altos (ex: Cânion)
+        t_grid = np.linspace(0.0, float(max_ray_dist), max(8, int(coarse_steps)), dtype=np.float32)[None, :]
+        t_grid = np.broadcast_to(t_grid, (n_verts, t_grid.shape[1]))
+
+    # 1. Marcha grosseira vetorizada: encontra o PRIMEIRO cruzamento (y <= H(x, z))
+    px = verts[:, 0:1] - lx * t_grid
+    py = verts[:, 1:2] - ly * t_grid
+    pz = verts[:, 2:3] - lz * t_grid
+
+    surf_h = height_sampler_fn(px, pz, False)
+    below = py <= surf_h
+    hit_mask = np.any(below, axis=1)
+    if not np.any(hit_mask):
+        return
+
+    first_idx = np.argmax(below, axis=1)
+    row_idx = np.arange(n_verts)
+    t_hi = t_grid[row_idx, first_idx].copy()
+    prev_idx = np.maximum(0, first_idx - 1)
+    t_lo = np.where(first_idx > 0, t_grid[row_idx, prev_idx], 0.0).astype(np.float32)
+
+    # 2. Refinamento por Bisseção vetorizada (precisão < 0.08m em 5 iterações)
+    for _ in range(int(bisect_steps)):
+        t_mid = 0.5 * (t_lo + t_hi)
+        mx = verts[:, 0] - lx * t_mid
+        my = verts[:, 1] - ly * t_mid
+        mz = verts[:, 2] - lz * t_mid
+        mh = height_sampler_fn(mx, mz, False)
+        is_below = my <= mh
+        t_hi = np.where(is_below, t_mid, t_hi)
+        t_lo = np.where(is_below, t_lo, t_mid)
+
+    t_hit = t_hi
+    hit_mask &= (t_hit > 0.05) & (t_hit <= float(max_ray_dist))
+    if not np.any(hit_mask):
+        return
+
+    hx = verts[:, 0] - lx * t_hit
+    hz = verts[:, 2] - lz * t_hit
+    hy, h_norm = height_sampler_fn(hx, hz, True)
+
+    # Bloqueio opcional (ex: impede sombra na água quando o raio bateu no convés do CVN-65)
+    if ray_blocker_fn is not None:
+        blocked = ray_blocker_fn(verts, l_vec, hx, hz)
+        hit_mask &= ~blocked
+        if not np.any(hit_mask):
+            return
+
+    # Eleva os pontos projetados ligeiramente na direção da normal do triângulo + luz
+    proj_pts = np.column_stack([hx, hy, hz]).astype(np.float32)
+    proj_pts += h_norm * float(normal_offset) + l_vec[None, :] * (float(normal_offset) * 0.30)
+
+    # 3. Filtra quads válidos (todos os 4 vértices acertaram e sem estiramento em precipícios)
+    q_idx = np.asarray(quad_indices, dtype=np.int32)
+    q_valid = np.all(hit_mask[q_idx], axis=1)
+    if not np.any(q_valid):
+        return
+
+    q_idx = q_idx[q_valid]
+    q_t = t_hit[q_idx]  # (Q, 4)
+    t_spread = np.max(q_t, axis=1) - np.min(q_t, axis=1)
+    q_pts = proj_pts[q_idx]  # (Q, 4, 3)
+
+    # Evita pontes esticadas entre topo de paredão e fundo do vale
+    e0 = np.linalg.norm(q_pts[:, 1] - q_pts[:, 0], axis=1)
+    e1 = np.linalg.norm(q_pts[:, 2] - q_pts[:, 1], axis=1)
+    e2 = np.linalg.norm(q_pts[:, 3] - q_pts[:, 2], axis=1)
+    e3 = np.linalg.norm(q_pts[:, 0] - q_pts[:, 3], axis=1)
+    max_e = np.maximum(np.maximum(e0, e1), np.maximum(e2, e3))
+
+    keep = (t_spread <= float(max_t_spread)) & (max_e <= float(max_quad_edge))
+    if not np.any(keep):
+        return
+
+    final_pts = np.ascontiguousarray(q_pts[keep].reshape(-1, 3), dtype=np.float32)
+    final_t = q_t[keep].reshape(-1)
+    fade = np.clip(1.0 - final_t / float(max_ray_dist), 0.0, 1.0)
+    alphas = (float(base_alpha) * (fade ** 0.85)).astype(np.float32)
+
+    total_v = len(final_pts)
+    colors = np.empty((total_v, 4), dtype=np.float32)
+    colors[:, 0] = 0.02
+    colors[:, 1] = 0.03
+    colors[:, 2] = 0.06
+    colors[:, 3] = alphas
+
+    # 4. Renderização em única chamada OpenGL com Stencil Buffer (sem double-blending)
+    use_stencil = _has_stencil_buffer()
+    glPushAttrib(
+        GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT
+        | GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT
+    )
+    glDisable(GL_LIGHTING)
+    glDisable(GL_TEXTURE_2D)
+    glDisable(GL_CULL_FACE)
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+    glEnable(GL_DEPTH_TEST)
+    glDepthFunc(GL_LEQUAL)
+    glDepthMask(GL_FALSE)
+    glEnable(GL_POLYGON_OFFSET_FILL)
+    glPolygonOffset(-3.0, -3.0)
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+    if use_stencil:
+        glClear(GL_STENCIL_BUFFER_BIT)
+        glEnable(GL_STENCIL_TEST)
+        glStencilFunc(GL_EQUAL, 0, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_INCR)
+
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glEnableClientState(GL_COLOR_ARRAY)
+    glVertexPointer(3, GL_FLOAT, 0, final_pts)
+    glColorPointer(4, GL_FLOAT, 0, colors)
+    glDrawArrays(GL_QUADS, 0, total_v)
+    glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
+
+    glPopAttrib()
+
+
+# ==============================================================================
+# 4. RASTROS DE CONDENSAÇÃO NAS PONTAS DAS ASAS VIA CURVAS DE BÉZIER CÚBICAS
+# ==============================================================================
+
+class WingtipBezierTrailSystem:
+    """
+    Gera rastros suaves de condensação / vórtices nas pontas das asas do F-14 Tomcat
+    interpolando o histórico de posições por Curvas de Bézier Cúbicas C1 contínuas
+    (Catmull-Rom -> Bézier Cúbica via Polinômios de Bernstein).
+    """
+
+    MAX_KNOTS = 36
+    SAMPLE_INTERVAL = 0.030      # Registra um nó de controle a cada ~30ms
+    TRAIL_LIFETIME = 1.15        # Tempo de dissipação da condensação (s)
+    BEZIER_SUBSTEPS = 4          # Subdivisões por curva de Bézier cúbica
+
+    def __init__(self):
+        # Cada nó: [pos_vec3, age_sec, intensity_0_1]
+        self.left_knots = []
+        self.right_knots = []
+        self._sample_accum = 0.0
+
+    def reset(self):
+        self.left_knots.clear()
+        self.right_knots.clear()
+        self._sample_accum = 0.0
+
+    def update(self, dt, aircraft, scene_mode):
+        from f14_model import get_f14_wingtip_world_positions
+
+        # Desloca todos os nós existentes junto com o teleporte Roundabout sem esticar a curva
+        wrap_delta = getattr(aircraft, "last_wrap_delta", None)
+        if wrap_delta is not None and (abs(float(wrap_delta[0])) > 1e-3 or abs(float(wrap_delta[2])) > 1e-3):
+            for knots in (self.left_knots, self.right_knots):
+                for k in knots:
+                    k[0] = k[0] + wrap_delta
+
+        if dt <= 1e-5:
+            return
+
+        # Envelhece e descarta nós expirados
+        for knots in (self.left_knots, self.right_knots):
+            for k in knots:
+                k[1] += dt
+            while knots and knots[0][1] > self.TRAIL_LIFETIME:
+                knots.pop(0)
+
+        # Não emite no solo, na Cena 3 ou após colisão
+        if scene_mode == 3 or aircraft.on_ground or aircraft.crashed:
+            return
+
+        speed = float(aircraft.speed)
+        g_load = abs(float(getattr(aircraft, "g_load", 1.0)))
+        aoa = abs(float(getattr(aircraft, "aoa_deg", 0.0)))
+
+        # Intensidade aerodinâmica: sutil em cruzeiro rápido (> 260 kt), intensa em curvas/alto G ou AoA
+        speed_term = float(np.clip((speed - 26.0) / 55.0, 0.0, 0.42))
+        g_term = float(np.clip((g_load - 1.55) / 3.2, 0.0, 0.85))
+        aoa_term = float(np.clip((aoa - 5.5) / 11.0, 0.0, 0.70))
+        ab_term = 0.22 if getattr(aircraft, "afterburner", False) and speed > 24.0 else 0.0
+        intensity = float(np.clip(max(speed_term, g_term, aoa_term) + ab_term * 0.5, 0.0, 1.0))
+
+        self._sample_accum += dt
+        if self._sample_accum < self.SAMPLE_INTERVAL:
+            return
+        self._sample_accum = 0.0
+
+        if intensity < 0.06:
+            return
+
+        left_tip, right_tip = get_f14_wingtip_world_positions(aircraft)
+        self.left_knots.append([left_tip, 0.0, intensity])
+        self.right_knots.append([right_tip, 0.0, intensity])
+
+        if len(self.left_knots) > self.MAX_KNOTS:
+            self.left_knots.pop(0)
+        if len(self.right_knots) > self.MAX_KNOTS:
+            self.right_knots.pop(0)
+
+    def _draw_single_ribbon(self, knots, cam_pos, tint_rgb):
+        n = len(knots)
+        if n < 3:
+            return
+
+        # Constrói a curva suave avaliando segmentos de Curva de Bézier Cúbica C1
+        pts_list = []
+        ages_list = []
+        ints_list = []
+
+        for i in range(n - 1):
+            p_m1 = knots[max(0, i - 1)][0]
+            p_0 = knots[i][0]
+            p_1 = knots[i + 1][0]
+            p_2 = knots[min(n - 1, i + 2)][0]
+
+            # Evita ligar descontinuidades longas (ex: após reset ou parada de emissão)
+            if float(np.linalg.norm(p_1 - p_0)) > 26.0:
+                continue
+
+            b0, b1, b2, b3 = catmull_rom_to_cubic_bezier(p_m1, p_0, p_1, p_2, tension=0.5)
+            is_last = (i == n - 2)
+            seg_pts = sample_cubic_bezier(b0, b1, b2, b3, steps=self.BEZIER_SUBSTEPS, include_endpoint=is_last)
+
+            m = len(seg_pts)
+            t_vals = np.linspace(0.0, 1.0, m, endpoint=is_last, dtype=np.float32)
+            a0, a1 = knots[i][1], knots[i + 1][1]
+            in0, in1 = knots[i][2], knots[i + 1][2]
+
+            for k_idx in range(m):
+                t = float(t_vals[k_idx])
+                pts_list.append(seg_pts[k_idx])
+                ages_list.append(a0 + (a1 - a0) * t)
+                ints_list.append(in0 + (in1 - in0) * t)
+
+        total = len(pts_list)
+        if total < 2:
+            return
+
+        tr, tg, tb = tint_rgb
+        glBegin(GL_TRIANGLE_STRIP)
+        for i in range(total):
+            pt = pts_list[i]
+            if i == 0:
+                tangent = pts_list[1] - pt
+            elif i == total - 1:
+                tangent = pt - pts_list[i - 1]
+            else:
+                tangent = pts_list[i + 1] - pts_list[i - 1]
+
+            to_cam = cam_pos - pt
+            side_vec = normalize(np.cross(tangent, to_cam))
+
+            life_frac = max(0.0, 1.0 - ages_list[i] / self.TRAIL_LIFETIME)
+            # Afinamento nas pontas (fade-in na asa e dissipação na cauda)
+            tip_taper = min(1.0, (total - 1 - i) / 3.0) if total > 4 else 1.0
+            half_w = (0.07 + 0.28 * (1.0 - life_frac)) * (0.65 + 0.35 * ints_list[i])
+            alpha = (life_frac ** 1.35) * ints_list[i] * tip_taper * 0.62
+
+            p_a = pt + side_vec * half_w
+            p_b = pt - side_vec * half_w
+
+            glColor4f(tr, tg, tb, alpha)
+            glVertex3f(float(p_a[0]), float(p_a[1]), float(p_a[2]))
+            glVertex3f(float(p_b[0]), float(p_b[1]), float(p_b[2]))
+        glEnd()
+
+    def draw(self, sun_state=None, wireframe_mode=False):
+        if wireframe_mode or (len(self.left_knots) < 3 and len(self.right_knots) < 3):
+            return
+
+        # Extrai posição da câmera da inversa da MODELVIEW atual para billboard da fita
+        mv = glGetFloatv(GL_MODELVIEW_MATRIX)
+        rot = np.array(mv[:3, :3], dtype=np.float32)
+        trans = np.array(mv[3, :3], dtype=np.float32)
+        cam_pos = -(rot @ trans)
+
+        if sun_state is not None and "cloud_tint" in sun_state:
+            ct = sun_state["cloud_tint"]
+            tint = (
+                float(np.clip(0.92 * (0.35 + 0.65 * ct[0]), 0.32, 1.0)),
+                float(np.clip(0.96 * (0.35 + 0.65 * ct[1]), 0.38, 1.0)),
+                float(np.clip(1.00 * (0.42 + 0.58 * ct[2]), 0.50, 1.0)),
+            )
+        else:
+            tint = (0.94, 0.97, 1.00)
+
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT)
+        glDisable(GL_LIGHTING)
+        glDisable(GL_TEXTURE_2D)
+        glEnable(GL_DEPTH_TEST)
+        glDepthMask(GL_FALSE)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+
+        self._draw_single_ribbon(self.left_knots, cam_pos, tint)
+        self._draw_single_ribbon(self.right_knots, cam_pos, tint)
+
+        glDepthMask(GL_TRUE)
+        glPopAttrib()
+
+
+_WINGTIP_TRAIL_SYSTEM = None
+
+
+def get_wingtip_trail_system():
+    global _WINGTIP_TRAIL_SYSTEM
+    if _WINGTIP_TRAIL_SYSTEM is None:
+        _WINGTIP_TRAIL_SYSTEM = WingtipBezierTrailSystem()
+    return _WINGTIP_TRAIL_SYSTEM
+
+
+def reset_wingtip_trails():
+    get_wingtip_trail_system().reset()
+
+
+def update_wingtip_trails(dt, aircraft, scene_mode):
+    get_wingtip_trail_system().update(float(dt), aircraft, scene_mode)
+
+
+def draw_wingtip_trails(sun_state=None, wireframe_mode=False):
+    get_wingtip_trail_system().draw(sun_state=sun_state, wireframe_mode=wireframe_mode)
