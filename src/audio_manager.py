@@ -250,7 +250,7 @@ class AudioManager:
     Gerencia todas as vozes de música, motores (internos/externos), ambientes e SFX
     em um único OutputStream não-bloqueante.
     """
-    def __init__(self, initial_scene=1, initial_camera_mode=1):
+    def __init__(self, initial_scene=1, initial_camera_mode=1, defer_load=False):
         self.scene_mode = initial_scene
         self.camera_mode = initial_camera_mode
 
@@ -262,6 +262,7 @@ class AudioManager:
         self._file_index = {}
         self._stream = None
         self._running = False
+        self._clips_loaded = False
         self._lock = threading.Lock()
 
         # Estados rastreados para disparo único de eventos de transição
@@ -273,7 +274,8 @@ class AudioManager:
         self._active_ambience_name = None
 
         self._build_asset_file_index()
-        self._load_all_configured_clips()
+        if not defer_load:
+            self._load_all_configured_clips()
 
     # --------------------------------------------------------------------------
     # INDEXAÇÃO E CARREGAMENTO DE ARQUIVOS WAV
@@ -453,20 +455,58 @@ class AudioManager:
             print(f"[Áudio] Erro ao processar clip '{name}': {exc}")
             return None
 
-    def _load_all_configured_clips(self):
-        """Carrega todos os clips definidos em CLIP_CONFIG antes de iniciar o stream."""
+    def get_total_configured_clips(self):
+        """Retorna a quantidade total de clips configurados em CLIP_CONFIG."""
+        return len(CLIP_CONFIG)
+
+    def load_all_clips_stepwise(self, on_progress=None, should_abort=None):
+        """
+        Carrega todos os clips de CLIP_CONFIG incrementalmente, invocando
+        on_progress(done_idx, total_clips, clip_name, asset_basename, dsp_note, loaded_ok)
+        para alimentar a barra de progresso da tela de loading sem travar a janela GLFW.
+        """
+        if self._clips_loaded:
+            return len(self.voices)
+
+        total_clips = len(CLIP_CONFIG)
         if not SOUNDFILE_AVAILABLE:
             print("[Áudio] Biblioteca 'soundfile' não instalada (pip install soundfile). Áudio desativado.")
-            return
+            self._clips_loaded = True
+            if on_progress is not None:
+                on_progress(total_clips, total_clips, "audio_disabled", "soundfile ausente", "DESATIVADO", False)
+            return 0
 
         loaded_count = 0
-        for name, cfg in CLIP_CONFIG.items():
+        for idx, (name, cfg) in enumerate(CLIP_CONFIG.items(), start=1):
+            if should_abort is not None and should_abort():
+                return loaded_count
+
+            asset_basename = os.path.basename(cfg.get("path", name))
+            dsp_tags = []
+            if cfg.get("target_duration_sec") is not None or cfg.get("time_stretch") is not None:
+                dsp_tags.append("OLA")
+            if cfg.get("lowpass_hz") is not None:
+                dsp_tags.append("LPF")
+            if cfg.get("loop", False):
+                dsp_tags.append("LOOP")
+            dsp_note = "+".join(dsp_tags) if dsp_tags else cfg.get("category", "SFX").upper()
+
             voice = self._load_and_prepare_clip(name, cfg)
-            if voice is not None:
+            ok = voice is not None
+            if ok:
                 self.voices[name] = voice
                 loaded_count += 1
 
-        print(f"[Áudio] {loaded_count}/{len(CLIP_CONFIG)} clips preparados em RAM ({OUTPUT_SAMPLE_RATE} Hz Estéreo).")
+            if on_progress is not None:
+                on_progress(idx, total_clips, name, asset_basename, dsp_note, ok)
+
+        self._clips_loaded = True
+        print(f"[Áudio] {loaded_count}/{total_clips} clips preparados em RAM ({OUTPUT_SAMPLE_RATE} Hz Estéreo).")
+        return loaded_count
+
+    def _load_all_configured_clips(self):
+        """Carrega todos os clips definidos em CLIP_CONFIG antes de iniciar o stream."""
+        self.load_all_clips_stepwise()
 
     # --------------------------------------------------------------------------
     # CALLBACK DE TEMPO REAL DO SOUNDDEVICE (MIXER CENTRAL)
@@ -613,6 +653,9 @@ class AudioManager:
 
         if self._running:
             return
+
+        if not self._clips_loaded:
+            self._load_all_configured_clips()
 
         try:
             self._running = True
@@ -1014,23 +1057,10 @@ class AudioManager:
         self.volumes["master"] = float(np.clip(value, 0.0, 1.0))
         print(f"[Áudio] Volume Geral (Master): {int(round(self.volumes['master'] * 100))}%")
 
-    def set_category_volume(self, category, value, sync_engine=True):
-        """
-        Ajusta o volume de uma categoria ('sfx', 'engine', 'ambience', 'music').
-        Ao alterar 'sfx' com sync_engine=True, sincroniza proporcionalmente a categoria
-        'engine' (turbinas, combustores e pós-combustor), preservando o balanço da mixagem
-        e garantindo silêncio total das turbinas quando SFX for zerado.
-        """
+    def set_category_volume(self, category, value):
         if category in self.volumes:
-            clamped = float(np.clip(value, 0.0, 1.0))
-            self.volumes[category] = clamped
-            print(f"[Áudio] Volume '{category}': {int(round(clamped * 100))}%")
-            if category == "sfx" and sync_engine and "engine" in self.volumes:
-                base_sfx = max(1e-4, float(DEFAULT_VOLUMES.get("sfx", 0.85)))
-                base_eng = float(DEFAULT_VOLUMES.get("engine", 0.80))
-                eng_vol = float(np.clip(clamped * (base_eng / base_sfx), 0.0, 1.0))
-                self.volumes["engine"] = eng_vol
-                print(f"[Áudio] Volume 'engine' (turbinas/combustores): {int(round(eng_vol * 100))}%")
+            self.volumes[category] = float(np.clip(value, 0.0, 1.0))
+            print(f"[Áudio] Volume '{category}': {int(round(self.volumes[category] * 100))}%")
 
     def set_clip_volume(self, name, value):
         if name in self.voices:
