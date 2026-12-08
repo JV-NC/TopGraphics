@@ -9,6 +9,8 @@ Execução (a partir da raiz do repositório):
 ================================================================================
 """
 
+# TODO: credits screen
+# TODO: refactor the camera to prevent it from clipping into surfaces/objects
 
 import sys
 import time
@@ -332,8 +334,8 @@ class TopGraphicsApp:
         if action != glfw.PRESS:
             return
 
-        # Deixa a UI tratar os inputs se estiver no Menu Principal, Pause ou Configurações
-        if self.ui.estado_atual in (MenuUI.ESTADO_MENU, MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG):
+        # Deixa a UI tratar os inputs se estiver em Menu Principal, Pause, Configurações ou Controles
+        if self.ui.is_menu_overlay_active():
             handled = self.ui.handle_key(key, action, self)
             if handled:
                 return
@@ -805,9 +807,9 @@ class TopGraphicsApp:
                 glfw.poll_events()
                 self.gamepad.poll()
 
-                # Se estiver em Menu Principal, Pause ou Configurações, repassa navegação do Gamepad à UI
+                # Se estiver em Menu Principal, Pause, Configurações ou Controles, repassa navegação do Gamepad à UI
                 # e impede que o mesmo clique (ex: A=Confirmar ou B=Voltar) dispare ação de voo no mesmo frame!
-                ui_was_open = self.ui.estado_atual in (MenuUI.ESTADO_MENU, MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG)
+                ui_was_open = self.ui.is_menu_overlay_active()
                 if ui_was_open:
                     for gp_key in self.gamepad.get_menu_key_events(dt):
                         self.ui.handle_key(gp_key, glfw.PRESS, self)
@@ -820,18 +822,18 @@ class TopGraphicsApp:
                     continue
                 glViewport(0, 0, width, height)
 
-                # Se estiver no Menu Principal, renderiza apenas o Menu e reproduz trilha de menu
-                if self.ui.estado_atual == MenuUI.ESTADO_MENU:
+                # Se estiver no Menu Principal (ou em Config/Controles abertos a partir dele), renderiza só a UI
+                if self.ui.is_in_main_menu_context():
                     glClearColor(0.02, 0.05, 0.09, 1.0)
                     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
                     self.audio.set_scene("menu")  # Garante música de menu/inspeção e motores desligados
                     self.audio.update(dt=0.0, throttle=0.0, afterburner=False, crashed=False, aircraft_speed=0.0, on_ground=True)
-                    self.ui.draw(width, height)
+                    self.ui.draw(width, height, scene_mode=self.scene_mode, gamepad=self.gamepad)
                     glfw.swap_buffers(window)
                     continue
 
-                # Se estiver na Tela de Pause ou Configurações, renderiza a cena congelada ao fundo + UI por cima
-                is_paused = (self.ui.estado_atual in (MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG))
+                # Se estiver na Tela de Pause, Configurações ou Controles (durante o jogo), congela a cena ao fundo
+                is_paused = (self.ui.estado_atual in (MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG, MenuUI.ESTADO_CONTROLES))
                 simulation_dt = 0.0 if is_paused else dt
                 sim_time += simulation_dt
 
@@ -849,7 +851,7 @@ class TopGraphicsApp:
                     # Botões discretos do Gamepad em jogo (A/B/X/Y/LS/RS/START/BACK/D-Pad)
                     self.handle_gamepad_gameplay_buttons()
                     # Reavalia pause caso START tenha sido pressionado neste frame
-                    is_paused = (self.ui.estado_atual in (MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG))
+                    is_paused = (self.ui.estado_atual in (MenuUI.ESTADO_PAUSE, MenuUI.ESTADO_CONFIG, MenuUI.ESTADO_CONTROLES))
                     simulation_dt = 0.0 if is_paused else dt
 
                 if not is_paused:
@@ -1103,9 +1105,9 @@ class TopGraphicsApp:
                 if self.player.crashed:
                     draw_crash_overlay(width, height, self.player.crash_reason)
 
-                # Desenha a UI de Pause ou Configurações por cima do jogo congelado
+                # Desenha a UI de Pause, Configurações ou Controles por cima do jogo congelado
                 if is_paused:
-                    self.ui.draw(width, height)
+                    self.ui.draw(width, height, scene_mode=self.scene_mode, gamepad=self.gamepad)
 
                 glfw.swap_buffers(window)
         finally:
