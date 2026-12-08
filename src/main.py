@@ -247,11 +247,11 @@ class TopGraphicsApp:
           - A       : Toggle Trem de Pouso
           - B       : Toggle Air Brake
           - X       : Toggle Afterburner
-          - Y       : Alternar Cenas (1 -> 2 -> 3)
+          - Y       : Alternar Câmera (1 -> 2 -> 3)
           - LS      : Toggle Flaps
-          - RS      : Alternar Câmera (1 -> 2 -> 3)
+          - RS      : Reiniciar Aeronave
           - START   : Abrir Menu de Pause
-          - BACK    : Reiniciar Aeronave
+          - BACK    : Alternar Cenas (1 -> 2 -> 3)
           - D-Pad   : Dia/Noite, Asas, HUD, Ciclo Solar (Voo) | Skins, Paleta, HUD, Asas (Cena 3)
         """
         gp = self.gamepad
@@ -277,15 +277,12 @@ class TopGraphicsApp:
             self.player.toggle_afterburner()
 
         if gp.just_pressed(BTN_Y):
-            self.cycle_scene_mode()
+            self.cycle_camera_mode()
 
         if gp.just_pressed(BTN_LS):
             self.player.toggle_flaps()
 
         if gp.just_pressed(BTN_RS):
-            self.cycle_camera_mode()
-
-        if gp.just_pressed(BTN_BACK):
             self.player.reset(self.scene_mode)
             reset_canyon_dust()
             reset_wingtip_trails()
@@ -296,6 +293,9 @@ class TopGraphicsApp:
             self.audio.set_camera_mode(self.camera.mode)
             self.audio.sync_aircraft_state(self.player.on_ground, self.player.throttle, self.player.crashed)
             print("[Voo] Posição e atitude do F-14 reiniciadas (Gamepad BACK).")
+
+        if gp.just_pressed(BTN_BACK):
+            self.cycle_scene_mode()
 
         # D-Pad contextual: Voo (Cenas 1/2) vs Inspeção/Skins (Cena 3)
         if gp.just_pressed(BTN_DPAD_UP):
@@ -789,10 +789,10 @@ class TopGraphicsApp:
             print("   LS (Y / X)          : Arfagem (Pitch) / Rolagem (Roll)")
             print("   LT / RT             : Reduzir Throttle (+ Freio no Convés) / Aumentar Throttle")
             print("   LB / RB             : Guinada Esquerda / Guinada Direita")
-            print("   A / B / X / Y       : Trem Pouso (A) | Air Brake (B) | Afterburner (X) | Cenas (Y)")
-            print("   LS (Clique)         : Toggle Flaps | RS (Clique): Alternar Câmera (1/2/3)")
+            print("   A / B / X / Y       : Trem Pouso (A) | Air Brake (B) | Afterburner (X) | Alternar Câmera (1/2/3) (Y)")
+            print("   LS (Clique)         : Toggle Flaps | RS (Clique): Reiniciar Caça")
             print("   RS (X / Y)          : Mover Câmera Orbital (quando na Câmera 3)")
-            print("   START / BACK        : Pause (START) | Reiniciar Caça (BACK)")
+            print("   START / BACK        : Pause (START) | Cenas (BACK)")
             print("   D-Pad               : Menus/Sliders | Voo: Dia/Noite, Asas, HUD, Ciclo | F3: Skins/Paleta")
             print("=" * 78 + "\n")
 

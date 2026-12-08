@@ -215,12 +215,12 @@ Teclado/Mouse e **Gamepad padrão XBOX** funcionam **simultaneamente** (detecç�
 | **`LB` / `RB`** | Guinada Esquerda / Guinada Direita | — |
 | **`LS` (Clique)** | Toggle **Flaps** | — |
 | **`RS X` / `RS Y`** | Girar **Câmera Orbital** (quando na Câmera 3) | — |
-| **`RS` (Clique)** | Alternar **Câmera** (`1 -> 2 -> 3 -> 1`) | — |
+| **`RS` (Clique)** | Reiniciar Caça Alternar | — |
 | **`A`** | Toggle **Trem de Pouso** | Confirmar / Selecionar |
 | **`B`** | Toggle **Split Air Brakes** | Voltar / Despausar |
 | **`X`** | Toggle **Afterburner** | — |
-| **`Y`** | Alternar **Cenas** (`1 -> 2 -> 3 -> 1`) | — |
-| **`START` / `BACK`** | Abrir Menu de Pause (`START`) / Reiniciar Caça (`BACK`) | Fechar Pause (`START`) |
+| **`Y`** | Alternar **Câmera** (`1 -> 2 -> 3 -> 1`) | — |
+| **`START` / `BACK`** | Abrir Menu de Pause (`START`) / **Cenas** (`1 -> 2 -> 3 -> 1`) (`BACK`) | Fechar Pause (`START`) |
 | **`D-Pad`** | **Cenas 1/2:** Cima = Dia/Noite, Baixo = Asas, Esq = HUD, Dir = Fixar Sol<br />**Cena 3:** Cima = Skin, Baixo = Paleta, Esq = HUD, Dir = Asas | Navegar opções e sliders |
 
 ---

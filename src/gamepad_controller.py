@@ -17,13 +17,13 @@ Mapeamento Padrão XBOX:
   - LS Y / LS X   : Arfagem (Pitch) / Rolagem (Roll)
   - LS (Clique)   : Toggle Flaps
   - RS X / RS Y   : Mover Câmera Orbital (quando na Câmera 3)
-  - RS (Clique)   : Alternar Câmera (1 -> 2 -> 3)
+  - RS (Clique)   : Reiniciar Aeronave
   - A             : Toggle Trem de Pouso (Em jogo) / Confirmar (Menus)
   - B             : Toggle Air Brake (Em jogo) / Voltar (Menus)
   - X             : Toggle Afterburner
-  - Y             : Alternar Cenas (1 -> 2 -> 3)
+  - Y             : Alternar Câmera (1 -> 2 -> 3)
   - START         : Abrir / Fechar Menu de Pause
-  - BACK / VIEW   : Reiniciar Aeronave
+  - BACK / VIEW   : Alternar Cenas (1 -> 2 -> 3)
   - D-Pad         : Navegar Menus / Sliders | Em voo: Dia/Noite, Asas, HUD, Ciclo
                     | Na Cena 3 (Inspeção): Skin, Paleta, HUD, Asas
 ================================================================================
