@@ -176,8 +176,10 @@ class MenuUI:
                 return True
             elif key == glfw.KEY_ENTER or key == glfw.KEY_SPACE:
                 if self.config_idx == 4:
-                    # Botão APLICAR: salva e sai para a origem (Menu ou Pause)
+                    # Botão APLICAR: aplica no AudioManager, persiste em disco e retorna à origem
                     self.apply_volumes_to_manager(app.audio)
+                    if hasattr(app, "save_user_settings"):
+                        app.save_user_settings()
                     self._play_sfx(app, "select")
                     self.estado_atual = self.origem_config
                 elif self.config_idx == 5:

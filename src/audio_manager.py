@@ -1062,6 +1062,24 @@ class AudioManager:
             self.volumes[category] = float(np.clip(value, 0.0, 1.0))
             print(f"[Áudio] Volume '{category}': {int(round(self.volumes[category] * 100))}%")
 
+    def apply_volumes(self, volumes_dict, quiet=False):
+        """Aplica em lote os volumes carregados de settings.json sem disparar múltiplos logs."""
+        if not isinstance(volumes_dict, dict):
+            return
+        for k, val in volumes_dict.items():
+            if k in self.volumes:
+                try:
+                    self.volumes[k] = float(np.clip(float(val), 0.0, 1.0))
+                except (TypeError, ValueError):
+                    pass
+        if not quiet:
+            pcts = ", ".join(f"{k}={int(round(self.volumes[k] * 100))}%" for k in ("master", "sfx", "ambience", "music"))
+            print(f"[Áudio] Volumes restaurados: {pcts}")
+
+    def get_volumes_copy(self):
+        """Retorna cópia serializável dos volumes atuais para persistência em disco."""
+        return {k: round(float(v), 4) for k, v in self.volumes.items()}
+
     def set_clip_volume(self, name, value):
         if name in self.voices:
             self.voices[name].base_volume = float(max(0.0, value))
