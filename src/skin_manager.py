@@ -338,6 +338,33 @@ class SkinManager:
         """Retorna True se o padrão atual for um dos 3 padrões de camuflagem."""
         return self.current_pattern["category"] == "camo"
 
+    def get_selection_ids(self):
+        """Retorna (pattern_id, palette_key) atuais para persistência em settings.json."""
+        return self.current_pattern["id"], self.current_palette_key
+
+    def set_selection_by_id(self, pattern_id=None, palette_key=None, quiet=False):
+        """
+        Restaura padrão de skin e paleta a partir dos identificadores salvos.
+        Ignora IDs desconhecidos preservando fallback seguro sem lançar exceções.
+        """
+        if isinstance(pattern_id, str):
+            for idx, pat in enumerate(SKIN_PATTERNS):
+                if pat["id"] == pattern_id:
+                    self.pattern_index = idx
+                    break
+
+        if isinstance(palette_key, str) and palette_key in PALETTE_ORDER:
+            self.palette_index = PALETTE_ORDER.index(palette_key)
+
+        if not quiet:
+            pat = self.current_pattern
+            if pat["category"] == "camo":
+                print(f"[Skins] Skin restaurada: {pat['name']} | Paleta: {self.current_palette_info['label']}")
+            else:
+                print(f"[Skins] Skin restaurada: {pat['name']}")
+
+        return self.get_selection_ids()
+
     def next_pattern(self, scene_mode=3):
         """Avança para o próximo padrão de skin (Tecla 'K' — permitido apenas na Cena 3)."""
         if scene_mode != 3:

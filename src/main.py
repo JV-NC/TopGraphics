@@ -39,6 +39,7 @@ from f14_model import (
     get_f14_shadow_quad_mesh,
 )
 from skin_manager import SkinManager
+from settings_manager import load_settings, save_settings
 from audio_manager import AudioManager
 from menu_ui import MenuUI
 from loading_screen import LoadingScreen
@@ -144,13 +145,38 @@ class TopGraphicsApp:
         # Sistema de Controle / Gamepad (Detecção nativa do SO padrão XBOX via GLFW)
         self.gamepad = GamepadController()
 
+        # Carrega preferências persistidas do usuário (volumes de áudio e última skin)
+        self.saved_settings = load_settings()
+        self.audio.apply_volumes(self.saved_settings["audio"]["volumes"])
+
         # Sistema de Interface (Menu Principal, Pause, Configurações)
         self.ui = MenuUI()
+        self.ui.sync_volumes_from_manager(self.audio)
         if self.has_cli_scene:
             self.ui.estado_atual = MenuUI.ESTADO_JOGANDO
             self.audio.sync_aircraft_state(self.player.on_ground, self.player.throttle, self.player.crashed)
         else:
             self.ui.estado_atual = MenuUI.ESTADO_MENU
+
+    def save_user_settings(self, quiet=False):
+        """Persiste volumes de áudio e skin/paleta selecionada no settings.json do usuário."""
+        if self.skin_manager is not None:
+            pat_id, pal_key = self.skin_manager.get_selection_ids()
+        else:
+            skin_cfg = self.saved_settings.get("skin", {})
+            pat_id = skin_cfg.get("pattern_id", "default")
+            pal_key = skin_cfg.get("palette", "arctic")
+
+        volumes = self.audio.get_volumes_copy() if self.audio is not None else None
+        self.saved_settings["audio"]["volumes"] = volumes or self.saved_settings["audio"]["volumes"]
+        self.saved_settings["skin"]["pattern_id"] = pat_id
+        self.saved_settings["skin"]["palette"] = pal_key
+        save_settings(
+            audio_volumes=volumes,
+            pattern_id=pat_id,
+            palette_key=pal_key,
+            quiet=quiet,
+        )
 
     def switch_scene(self, target_scene, force_reset=False):
         """
@@ -276,6 +302,7 @@ class TopGraphicsApp:
             if self.scene_mode == 3:
                 if self.skin_manager is not None:
                     self.skin_manager.next_pattern(scene_mode=self.scene_mode)
+                    self.save_user_settings()
             else:
                 self.cycle_time_of_day()
 
@@ -283,6 +310,7 @@ class TopGraphicsApp:
             if self.scene_mode == 3:
                 if self.skin_manager is not None:
                     self.skin_manager.next_palette(scene_mode=self.scene_mode)
+                    self.save_user_settings()
             else:
                 self.toggle_wing_sweep_mode()
 
@@ -362,12 +390,14 @@ class TopGraphicsApp:
                 if self.scene_mode == 3:
                     if self.skin_manager is not None:
                         self.skin_manager.next_pattern(scene_mode=self.scene_mode)
+                        self.save_user_settings()
                 else:
                     print("[Skins] Customização de skin bloqueada em voo! Pressione [F3] para ir à Cena de Inspeção.")
             elif key == glfw.KEY_P:
                 if self.scene_mode == 3:
                     if self.skin_manager is not None:
                         self.skin_manager.next_palette(scene_mode=self.scene_mode)
+                        self.save_user_settings()
                 else:
                     print("[Skins] Customização de paleta bloqueada em voo! Pressione [F3] para ir à Cena de Inspeção.")
             elif key == glfw.KEY_H:
@@ -551,10 +581,22 @@ class TopGraphicsApp:
             if not ok:
                 return
 
+            def _init_skin_manager_with_saved():
+                mgr = SkinManager(default_wing_tex_id=wing_tex)
+                saved_skin = self.saved_settings.get("skin", {})
+                mgr.set_selection_by_id(
+                    pattern_id=saved_skin.get("pattern_id", "default"),
+                    palette_key=saved_skin.get("palette", "arctic"),
+                )
+                # Pré-carrega a textura da última skin escolhida já na GPU durante o loading
+                if mgr.is_custom_skin_active():
+                    mgr.get_active_texture_id()
+                return mgr
+
             self.skin_manager, ok = _boot_step("textures", "ETAPA 1/4: TEXTURAS, MIPMAPS & SKINS UV",
-                                               "SKIN MANAGER [METALICAS + CAMUFLAGENS]",
-                                               lambda: SkinManager(default_wing_tex_id=wing_tex),
-                                               "CATALOGO DE SKINS & PALETAS", 0.28)
+                                               "SKIN MANAGER [RESTAURANDO SKIN SALVA]",
+                                               _init_skin_manager_with_saved,
+                                               "SKIN & PALETA RESTAURADAS", 0.28)
             if not ok:
                 return
 
@@ -1067,6 +1109,7 @@ class TopGraphicsApp:
 
                 glfw.swap_buffers(window)
         finally:
+            self.save_user_settings(quiet=True)
             self.audio.close()
             glfw.terminate()
 
