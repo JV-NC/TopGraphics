@@ -9,7 +9,6 @@ Execução (a partir da raiz do repositório):
 ================================================================================
 """
 
-# TODO: credits screen
 # TODO: refactor the camera to prevent it from clipping into surfaces/objects
 
 import sys
@@ -430,12 +429,30 @@ class TopGraphicsApp:
             elif key == glfw.KEY_G:
                 self.toggle_wing_sweep_mode()
 
+    def _cursor_to_gl_coords(self, window, xpos, ypos):
+        """Converte coordenadas de cursor GLFW (topo-esquerdo) para OpenGL 2D (base-esquerdo, HiDPI safe)."""
+        win_w, win_h = glfw.get_window_size(window)
+        fb_w, fb_h = glfw.get_framebuffer_size(window)
+        if win_w <= 0 or win_h <= 0 or fb_w <= 0 or fb_h <= 0:
+            return 0.0, 0.0
+        gl_x = float(xpos) * (fb_w / float(win_w))
+        gl_y = float(win_h - ypos) * (fb_h / float(win_h))
+        return gl_x, gl_y
+
     def mouse_button_callback(self, window, button, action, mods):
         if button == glfw.MOUSE_BUTTON_LEFT:
             x, y = glfw.get_cursor_pos(window)
+            if self.ui.is_menu_overlay_active():
+                gl_x, gl_y = self._cursor_to_gl_coords(window, x, y)
+                self.ui.handle_mouse_button(gl_x, gl_y, action == glfw.PRESS, self)
+                return
             self.camera.on_mouse_button(action == glfw.PRESS, x, y)
 
     def cursor_pos_callback(self, window, xpos, ypos):
+        if self.ui.is_menu_overlay_active():
+            gl_x, gl_y = self._cursor_to_gl_coords(window, xpos, ypos)
+            self.ui.handle_mouse_move(gl_x, gl_y)
+            return
         self.camera.on_cursor_pos(xpos, ypos)
 
     def scroll_callback(self, window, xoffset, yoffset):
