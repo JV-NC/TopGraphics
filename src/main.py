@@ -288,7 +288,8 @@ class TopGraphicsApp:
 
         if gp.just_pressed(BTN_DPAD_LEFT):
             self.hud_enabled = not self.hud_enabled
-            print(f"[HUD] Interface Tática: {'ATIVADA' if self.hud_enabled else 'OCULTA'}")
+            hud_name = "HUD de Inspeção" if self.scene_mode == 3 else "HUD de Voo"
+            print(f"[HUD] {hud_name}: {'ATIVADO' if self.hud_enabled else 'OCULTO'}")
 
         if gp.just_pressed(BTN_DPAD_RIGHT):
             if self.scene_mode == 3:
@@ -371,7 +372,8 @@ class TopGraphicsApp:
                     print("[Skins] Customização de paleta bloqueada em voo! Pressione [F3] para ir à Cena de Inspeção.")
             elif key == glfw.KEY_H:
                 self.hud_enabled = not self.hud_enabled
-                print(f"[HUD] Interface Tática: {'ATIVADA' if self.hud_enabled else 'OCULTA'}")
+                hud_name = "HUD de Inspeção" if self.scene_mode == 3 else "HUD de Voo"
+                print(f"[HUD] {hud_name}: {'ATIVADO' if self.hud_enabled else 'OCULTO'}")
             elif key == glfw.KEY_R:
                 self.player.reset(self.scene_mode)
                 reset_canyon_dust()
@@ -734,7 +736,7 @@ class TopGraphicsApp:
             print(" [G]                   : Alternar Enflecamento das Asas (Auto <-> Manual)")
             print(" [K / P] (Apenas F3)   : Trocar Padrão de Skin (K) e Paleta de Camuflagem (P)")
             print(" [M / N]               : Mute Geral do Áudio (M) / Mute da Música (N)")
-            print(" [H]                   : Mostrar / Ocultar HUD Tático (e HUD de Skins na Cena 3)")
+            print(" [H]                   : Mostrar / Ocultar HUD (Voo nas Cenas 1/2 | Inspeção na Cena 3)")
             print(" [1 / 2 / 3]           : Câmeras (1/3: Áudio Externo | 2: Áudio Interno Cockpit)")
             print(" [C / V]               : Alternar Horário Dia/Noite (C) / Fixar ou Retomar Ciclo (V)")
             print(" [L / T / Z]           : Ligar/Desligar Luzes (L), Texturas (T), Wireframe (Z)")
@@ -1042,17 +1044,18 @@ class TopGraphicsApp:
                     )
 
                 if self.hud_enabled:
-                    draw_flight_hud(
-                        width, height, self.player,
-                        camera_mode=self.camera.mode,
-                        scene_mode=self.scene_mode,
-                        sim_time=sim_time,
-                        sun_state=sun_state,
-                        day_cycle_paused=self.day_cycle_paused,
-                    )
                     if self.scene_mode == 3:
                         draw_inspection_overlay(
                             width, height, self.player, self.skin_manager, scene_mode=self.scene_mode
+                        )
+                    else:
+                        draw_flight_hud(
+                            width, height, self.player,
+                            camera_mode=self.camera.mode,
+                            scene_mode=self.scene_mode,
+                            sim_time=sim_time,
+                            sun_state=sun_state,
+                            day_cycle_paused=self.day_cycle_paused,
                         )
 
                 if self.player.crashed:

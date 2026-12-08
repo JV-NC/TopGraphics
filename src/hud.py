@@ -838,10 +838,11 @@ def _draw_bottom_telemetry_panels(width, height, aircraft, scene_mode, sim_time)
 
 def draw_flight_hud(width, height, aircraft, camera_mode=1, scene_mode=1, sim_time=0.0, sun_state=None, day_cycle_paused=False):
     """
-    Renderiza o Head-Up Display (HUD) integrado em todas as câmeras (1, 2 e 3),
-    consolidando toda a telemetria da aeronave na tela com estética militar limpa.
+    Renderiza o Head-Up Display (HUD) de voo nas Cenas 1 e 2 (todas as câmeras),
+    consolidando a telemetria da aeronave na tela. Desativado na Cena 3 (Inspeção),
+    onde apenas o HUD de inspeção é exibido.
     """
-    if width <= 0 or height <= 0:
+    if width <= 0 or height <= 0 or scene_mode == 3:
         return
 
     glMatrixMode(GL_PROJECTION)
