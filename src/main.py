@@ -9,8 +9,6 @@ Execução (a partir da raiz do repositório):
 ================================================================================
 """
 
-# TODO: refactor the camera to prevent it from clipping into surfaces/objects
-
 import sys
 import time
 
